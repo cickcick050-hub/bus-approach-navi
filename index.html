@@ -135,7 +135,7 @@
       </section>
 
       <footer class="app-footer">
-        <p>都営バス：ODPT公開API / 小田急高速バス：webbus.jp中継（ローカルサーバー稼働時）</p>
+        <p>都営バス：ODPT公開API / 小田急高速バス：webbus.jp中継（LIVE対応）</p>
         <p>※道路状況・GPS誤差により到着目安は前後します。最新状況は各社公式案内もご確認ください。</p>
       </footer>
     </main>
@@ -170,17 +170,17 @@
 
         <div class="setting-group">
           <label class="setting-label" for="odakyuProxyInput">
-            小田急高速バス 中継API URL（任意・GitHub Pages用）
+            小田急高速バス 中継API URL（初期設定済み）
           </label>
           <p class="setting-help">
-            PCのローカルサーバーでは自動接続されます。GitHub Pages上のスマホでも小田急高速バスのLIVE位置情報を見たい場合は、同梱の <code>cloudflare-worker/odakyu-proxy.js</code> をデプロイしたURLを入力してください。
+            あらかじめ Cloudflare Workers の中継URLが設定されているため、スマホや GitHub Pages でも入力不要でLIVE表示されます。別のURLへ変更したい場合のみ書き換えてください。
           </p>
-          <input id="odakyuProxyInput" type="url" autocomplete="off" spellcheck="false" placeholder="https://your-worker.workers.dev">
+          <input id="odakyuProxyInput" type="url" autocomplete="off" spellcheck="false" placeholder="https://odakyu-proxy.hdyss12510.workers.dev">
           <div class="setting-btn-row">
             <button id="testOdakyuProxyBtn" type="button" class="secondary-btn">接続テスト</button>
             <button id="saveOdakyuProxyBtn" type="button" class="primary-btn">URLを保存</button>
           </div>
-          <button id="clearOdakyuProxyBtn" type="button" class="text-danger-btn">中継URLを削除</button>
+          <button id="clearOdakyuProxyBtn" type="button" class="text-danger-btn">初期URLに戻す</button>
           <div id="odakyuProxyTestResult" class="test-result" hidden></div>
         </div>
 
