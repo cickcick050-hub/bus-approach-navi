@@ -13,6 +13,7 @@
   var STORAGE_TOKEN_KEY = 'bus_approach_odpt_token_v1';
   var STORAGE_MY_TRIPS_KEY = 'bus_approach_highway_mytrips_v1';
   var STORAGE_ODAKYU_PROXY_KEY = 'bus_approach_odakyu_proxy_v1';
+  var DEFAULT_ODAKYU_PROXY_URL = 'https://odakyu-proxy.hdyss12510.workers.dev';
 
   // メモリキャッシュ
   var cache = {
@@ -67,16 +68,17 @@
 
   function getSavedOdakyuProxyUrl() {
     try {
-      return (localStorage.getItem(STORAGE_ODAKYU_PROXY_KEY) || '').trim();
+      var saved = (localStorage.getItem(STORAGE_ODAKYU_PROXY_KEY) || '').trim();
+      return saved || DEFAULT_ODAKYU_PROXY_URL;
     } catch (e) {
-      return '';
+      return DEFAULT_ODAKYU_PROXY_URL;
     }
   }
 
   function saveOdakyuProxyUrl(url) {
     try {
       var trimmed = (url || '').trim().replace(/\/+$/, '');
-      if (trimmed) {
+      if (trimmed && trimmed !== DEFAULT_ODAKYU_PROXY_URL) {
         localStorage.setItem(STORAGE_ODAKYU_PROXY_KEY, trimmed);
       } else {
         localStorage.removeItem(STORAGE_ODAKYU_PROXY_KEY);
@@ -856,19 +858,33 @@
   }
 
   function fetchOdakyuProxy() {
-    var customUrl = getSavedOdakyuProxyUrl();
-    var targetUrl = '';
+    var customUrl = '';
+    try {
+      customUrl = (localStorage.getItem(STORAGE_ODAKYU_PROXY_KEY) || '').trim();
+    } catch (e) {}
 
     if (customUrl) {
-      targetUrl = customUrl;
-    } else if (typeof location !== 'undefined' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-      targetUrl = '/api/odakyu-highway';
-    } else {
-      // GitHub Pages 等の静的ホスティング（中継URL未設定時）は404を出さず目安ダイヤへフォールバック
-      return Promise.resolve(null);
+      return fetchJson(customUrl, 7000)
+        .then(function (data) { return (data && data.ok) ? data : null; })
+        .catch(function () { return null; });
     }
 
-    return fetchJson(targetUrl, 7000)
+    // ローカルサーバー起動中はローカル中継を優先し、失敗時はデフォルトのCloudflare Workerを使用
+    if (typeof location !== 'undefined' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+      return fetchJson('/api/odakyu-highway', 4000)
+        .then(function (data) {
+          if (data && data.ok) return data;
+          throw new Error('local proxy invalid');
+        })
+        .catch(function () {
+          return fetchJson(DEFAULT_ODAKYU_PROXY_URL, 7000)
+            .then(function (data) { return (data && data.ok) ? data : null; })
+            .catch(function () { return null; });
+        });
+    }
+
+    // GitHub Pages やスマホ・ファイル直開きでもデフォルトのCloudflare Workerへ自動接続
+    return fetchJson(DEFAULT_ODAKYU_PROXY_URL, 7000)
       .then(function (data) {
         if (data && data.ok) return data;
         return null;
@@ -1315,6 +1331,7 @@
   }
 
   global.BusApiClient = {
+    DEFAULT_ODAKYU_PROXY_URL: DEFAULT_ODAKYU_PROXY_URL,
     getSavedToken: getSavedToken,
     saveToken: saveToken,
     getSavedOdakyuProxyUrl: getSavedOdakyuProxyUrl,

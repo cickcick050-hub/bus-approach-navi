@@ -628,10 +628,10 @@
     });
 
     el.clearOdakyuProxyBtn.addEventListener('click', function () {
-      el.odakyuProxyInput.value = '';
       global.BusApiClient.saveOdakyuProxyUrl('');
+      el.odakyuProxyInput.value = global.BusApiClient.getSavedOdakyuProxyUrl();
       el.odakyuProxyTestResult.hidden = true;
-      showToast('小田急中継URLを削除しました');
+      showToast('初期の中継URLに戻しました');
       refreshData(true);
     });
 
