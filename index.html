@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>バス接近ナビ｜野方駅・野方駅入口・東名大和</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- スティッキーヘッダー -->
+    <header class="app-header">
+      <div class="header-left">
+        <div class="brand-icon" aria-hidden="true">🚌</div>
+        <div class="brand-text">
+          <h1>バス接近ナビ</h1>
+          <div class="status-line">
+            <span id="liveDot" class="status-dot"></span>
+            <span id="lastUpdatedText">読込中...</span>
+          </div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="refreshBtn" class="icon-btn" type="button" title="今すぐ更新" aria-label="今すぐ更新">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
+            <polyline points="21 3 21 8 16 8"></polyline>
+          </svg>
+        </button>
+        <button id="settingsBtn" class="icon-btn" type="button" title="ODPTトークン・更新設定" aria-label="設定">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span id="tokenAlertDot" class="btn-badge-dot" hidden></span>
+        </button>
+        <button id="themeBtn" class="icon-btn" type="button" title="ライト/ダーク切替" aria-label="テーマ切替">
+          <span id="themeIcon">🌙</span>
+        </button>
+      </div>
+      <!-- 自動更新カウントダウンバー -->
+      <div class="progress-track" aria-hidden="true">
+        <div id="refreshProgressBar" class="progress-fill"></div>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- ワンタップお気に入りショートカット -->
+      <section class="favorites-section" aria-label="よく使うルート">
+        <div class="section-mini-header">
+          <span class="mini-label">★ よく使うバス停・行き先</span>
+          <span id="autoRefreshBadge" class="mini-badge">30秒自動更新</span>
+        </div>
+        <div id="favoritesBar" class="favorites-scroll"></div>
+      </section>
+
+      <!-- バス停＆行き先セレクター -->
+      <section class="selector-card" aria-label="バス停と行き先を選択">
+        <div class="selector-block">
+          <div class="selector-label-row">
+            <span class="selector-label">1. バス停</span>
+            <span id="stopAreaText" class="selector-sub"></span>
+          </div>
+          <div id="stopTabs" class="stop-grid" role="tablist"></div>
+        </div>
+
+        <div class="selector-block">
+          <div class="selector-label-row">
+            <span class="selector-label">2. 行き先</span>
+            <button id="favToggleBtn" class="fav-toggle-btn" type="button">
+              <span id="favToggleIcon">☆</span>
+              <span id="favToggleText">お気に入り登録</span>
+            </button>
+          </div>
+          <div id="destChips" class="dest-chips"></div>
+        </div>
+      </section>
+
+      <!-- トークン案内バナー（デモ稼働時のみ表示） -->
+      <div id="demoNoticeBanner" class="notice-banner notice-demo" hidden>
+        <div class="notice-body">
+          <strong>関東バス・国際興業はデモ表示中</strong>
+          <span>都営バスは実データ稼働中です。ODPTアクセストークン（無料）を設定すると関東バス等もリアルタイム実データに切り替わります。</span>
+        </div>
+        <button id="openTokenFromBannerBtn" class="notice-btn" type="button">トークン設定</button>
+      </div>
+
+      <!-- 接近情報カード一覧 -->
+      <section class="results-section" aria-live="polite">
+        <div class="results-header">
+          <h2 id="resultsTitle">接近情報</h2>
+          <span id="resultsMeta" class="results-meta"></span>
+        </div>
+        <div id="approachList" class="approach-list">
+          <div class="loading-card">接近情報を取得しています...</div>
+        </div>
+      </section>
+
+      <!-- 東名大和専用：マイ便登録＆公式バスロケ直リンク -->
+      <section id="highwayExtras" class="highway-extras" hidden>
+        <div class="extra-card">
+          <div class="extra-header">
+            <h3>🎫 マイ便カウントダウン登録</h3>
+            <span class="extra-sub">予約・乗車予定の正確な時刻をメモ</span>
+          </div>
+          <form id="myTripForm" class="mytrip-form">
+            <input id="myTripName" type="text" placeholder="例：東名ライナー 東京駅行" required maxlength="30">
+            <div class="mytrip-row">
+              <label class="inline-field">
+                <span>発車時刻</span>
+                <input id="myTripTime" type="time" required>
+              </label>
+              <label class="inline-field">
+                <span>遅延メモ(分)</span>
+                <input id="myTripDelay" type="number" min="0" max="180" value="0">
+              </label>
+              <button type="submit" class="primary-btn small-btn">追加</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="extra-card">
+          <div class="extra-header">
+            <h3>📡 東名大和 公式リアルタイム運行・渋滞確認</h3>
+            <span class="extra-sub">高速バスはオープンAPI非公開のため公式ページで最新遅延を確認</span>
+          </div>
+          <div id="highwayLinksList" class="official-links-grid"></div>
+        </div>
+      </section>
+
+      <footer class="app-footer">
+        <p>都営バス：ODPT公開API / 小田急高速バス：webbus.jp中継（ローカルサーバー稼働時）</p>
+        <p>※道路状況・GPS誤差により到着目安は前後します。最新状況は各社公式案内もご確認ください。</p>
+      </footer>
+    </main>
+  </div>
+
+  <!-- 設定モーダル（ODPTトークン・自動更新） -->
+  <div id="settingsModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle">ODPT API・更新設定</h2>
+        <button id="closeSettingsBtn" class="modal-close-btn" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-group">
+          <label class="setting-label" for="odptTokenInput">
+            ODPTアクセストークン（<code>acl:consumerKey</code>）
+          </label>
+          <p class="setting-help">
+            関東バス・国際興業バスをリアルタイム実データで表示するためのトークンです。入力したトークンはこの端末のブラウザ（localStorage）にのみ保存されます。
+          </p>
+          <div class="token-input-wrap">
+            <input id="odptTokenInput" type="password" autocomplete="off" spellcheck="false" placeholder="ODPTアクセストークンを貼り付け">
+            <button id="toggleTokenVisBtn" type="button" class="ghost-btn">表示</button>
+          </div>
+          <div class="setting-btn-row">
+            <button id="testTokenBtn" type="button" class="secondary-btn">接続テスト</button>
+            <button id="saveTokenBtn" type="button" class="primary-btn">保存して実データ切替</button>
+          </div>
+          <button id="clearTokenBtn" type="button" class="text-danger-btn">トークンを削除してデモ表示に戻す</button>
+          <div id="tokenTestResult" class="test-result" hidden></div>
+        </div>
+
+        <div class="setting-group">
+          <label class="setting-label" for="odakyuProxyInput">
+            小田急高速バス 中継API URL（任意・GitHub Pages用）
+          </label>
+          <p class="setting-help">
+            PCのローカルサーバーでは自動接続されます。GitHub Pages上のスマホでも小田急高速バスのLIVE位置情報を見たい場合は、同梱の <code>cloudflare-worker/odakyu-proxy.js</code> をデプロイしたURLを入力してください。
+          </p>
+          <input id="odakyuProxyInput" type="url" autocomplete="off" spellcheck="false" placeholder="https://your-worker.workers.dev">
+          <div class="setting-btn-row">
+            <button id="testOdakyuProxyBtn" type="button" class="secondary-btn">接続テスト</button>
+            <button id="saveOdakyuProxyBtn" type="button" class="primary-btn">URLを保存</button>
+          </div>
+          <button id="clearOdakyuProxyBtn" type="button" class="text-danger-btn">中継URLを削除</button>
+          <div id="odakyuProxyTestResult" class="test-result" hidden></div>
+        </div>
+
+        <div class="setting-group">
+          <label class="setting-label" for="refreshIntervalSelect">自動更新間隔</label>
+          <select id="refreshIntervalSelect" class="setting-select">
+            <option value="15">15秒ごと</option>
+            <option value="30" selected>30秒ごと（推奨）</option>
+            <option value="60">60秒ごと</option>
+            <option value="0">手動更新のみ</option>
+          </select>
+        </div>
+
+        <div class="guide-box">
+          <h3>無料ODPTトークンの取得方法</h3>
+          <ol>
+            <li><a href="https://developer.odpt.org/" target="_blank" rel="noopener noreferrer">公共交通オープンデータセンター開発者サイト</a>へアクセスし無料アカウント作成</li>
+            <li>ログイン後、マイページでアクセストークン（<code>acl:consumerKey</code>）を発行</li>
+            <li>発行された文字列を上の欄に貼り付けて「保存して実データ切替」をタップ</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- トースト通知 -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script defer src="js/routes-data.js"></script>
+  <script defer src="js/gtfs-rt-decoder.js"></script>
+  <script defer src="js/api-client.js"></script>
+  <script defer src="js/app.js"></script>
+</body>
+</html>
