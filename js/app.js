@@ -17,7 +17,10 @@
     elapsedSec: 0,
     isLoading: false,
     tickTimer: null,
-    toastTimer: null
+    toastTimer: null,
+    dynamicDestinationsMap: {}, // stopId -> [{ id, label, shortLabel }]
+    searchOp: 'toei',
+    searchDebounce: null
   };
 
   var el = {};
@@ -144,10 +147,14 @@
   }
 
   function renderStopTabs() {
-    var stops = global.BusRoutesData.STOPS;
+    var stops = global.BusRoutesData.getAllStops();
     el.stopTabs.innerHTML = stops.map(function (s) {
       var isActive = s.id === state.stopId;
-      return '<button type="button" role="tab" aria-selected="' + isActive + '" class="stop-btn' + (isActive ? ' active' : '') + '" data-stop-id="' + s.id + '">' +
+      var removeBtn = s.isCustom
+        ? '<span class="stop-remove-btn" role="button" tabindex="0" title="この停留所を削除" data-remove-stop="' + escapeHtml(s.id) + '">✕</span>'
+        : '';
+      return '<button type="button" role="tab" aria-selected="' + isActive + '" class="stop-btn' + (isActive ? ' active' : '') + (s.isCustom ? ' is-custom' : '') + '" data-stop-id="' + escapeHtml(s.id) + '">' +
+        removeBtn +
         '<span class="stop-btn-name">' + escapeHtml(s.shortName) + '</span>' +
         '<span class="stop-btn-tag">' + escapeHtml(s.tag) + '</span>' +
         '</button>';
@@ -157,13 +164,21 @@
     el.stopAreaText.textContent = curStop.area;
   }
 
+  function getActiveDestinations(stop) {
+    if (stop.destinations && stop.destinations.length > 0) {
+      return stop.destinations;
+    }
+    return state.dynamicDestinationsMap[stop.id] || [];
+  }
+
   function renderDestChips() {
     var stop = global.BusRoutesData.getStopById(state.stopId);
+    var dests = getActiveDestinations(stop);
     var html = '<button type="button" class="dest-chip' + (state.destId === 'all' ? ' active' : '') + '" data-dest-id="all">すべて</button>';
 
-    stop.destinations.forEach(function (d) {
+    dests.forEach(function (d) {
       var isActive = state.destId === d.id;
-      html += '<button type="button" class="dest-chip' + (isActive ? ' active' : '') + '" data-dest-id="' + d.id + '">' +
+      html += '<button type="button" class="dest-chip' + (isActive ? ' active' : '') + '" data-dest-id="' + escapeHtml(d.id) + '">' +
         escapeHtml(d.shortLabel) +
         '</button>';
     });
@@ -273,9 +288,15 @@
 
   function renderApproachCards(result) {
     var stop = result.stop;
+    if (Array.isArray(result.dynamicDestinations) && result.dynamicDestinations.length > 0) {
+      state.dynamicDestinationsMap[stop.id] = result.dynamicDestinations;
+      renderDestChips();
+    }
+
+    var dests = getActiveDestinations(stop);
     var destObj = null;
     if (state.destId !== 'all') {
-      stop.destinations.forEach(function (d) {
+      dests.forEach(function (d) {
         if (d.id === state.destId) destObj = d;
       });
     }
@@ -286,10 +307,10 @@
     // デモ案内バナーの表示制御
     el.demoNoticeBanner.hidden = !result.usingDemo;
 
-    // 東名大和エクストラの表示制御
-    if (stop.type === 'highway') {
+    // 東名大和・カスタム小田急高速エクストラの表示制御
+    if (stop.type === 'highway' || stop.type === 'custom_odakyu') {
       el.highwayExtras.hidden = false;
-      renderHighwayLinks(stop);
+      renderHighwayLinks(stop.officialLinks ? stop : global.BusRoutesData.getStopById('tomei_yamato'));
     } else {
       el.highwayExtras.hidden = true;
     }
@@ -463,7 +484,9 @@
   function selectStopAndDest(stopId, destId) {
     state.stopId = stopId;
     var stop = global.BusRoutesData.getStopById(stopId);
-    var validDest = destId === 'all' || stop.destinations.some(function (d) { return d.id === destId; });
+    state.stopId = stop.id;
+    var dests = getActiveDestinations(stop);
+    var validDest = destId === 'all' || dests.some(function (d) { return d.id === destId; });
     state.destId = validDest ? destId : 'all';
 
     saveState();
@@ -488,7 +511,7 @@
     } else {
       var stop = global.BusRoutesData.getStopById(state.stopId);
       var destLabel = '全方面';
-      stop.destinations.forEach(function (d) {
+      getActiveDestinations(stop).forEach(function (d) {
         if (d.id === state.destId) destLabel = d.shortLabel;
       });
       state.favorites.unshift({
@@ -502,6 +525,201 @@
     saveFavorites();
     renderFavorites();
     renderFavToggleButton();
+  }
+
+  // =========================================================================
+  // 停留所検索・追加モーダル
+  // =========================================================================
+
+  var latestSearchResults = [];
+
+  function openAddStopModal() {
+    el.addStopModal.hidden = false;
+    el.stopSearchInput.value = '';
+    updateSearchOpUI();
+    runStopSearch('');
+    setTimeout(function () {
+      if (el.stopSearchInput) el.stopSearchInput.focus();
+    }, 60);
+  }
+
+  function closeAddStopModal() {
+    el.addStopModal.hidden = true;
+  }
+
+  function updateSearchOpUI() {
+    var tabs = el.addStopModal.querySelectorAll('[data-search-op]');
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].classList.toggle('active', tabs[i].getAttribute('data-search-op') === state.searchOp);
+    }
+    if (state.searchOp === 'toei') {
+      el.stopSearchHint.textContent = '都営バスの全停留所（トークン不要）から漢字・かなで検索できます。';
+      el.stopSearchInput.placeholder = '例：高円寺、新宿、渋谷、王子、練馬';
+    } else if (state.searchOp === 'kanto') {
+      el.stopSearchHint.textContent = '関東バスの全停留所（ODPTトークン連携）から検索できます。';
+      el.stopSearchInput.placeholder = '例：中野駅、阿佐ヶ谷、吉祥寺、高円寺';
+    } else {
+      el.stopSearchHint.textContent = '小田急ハイウェイバス（箱根線・東名高速）の主要停留所から選べます。';
+      el.stopSearchInput.placeholder = '例：東名厚木、東名江田、東名向ヶ丘、御殿場';
+    }
+  }
+
+  function isStopAlreadyAdded(id) {
+    return global.BusRoutesData.getAllStops().some(function (s) { return s.id === id; });
+  }
+
+  function runStopSearch(query) {
+    el.stopSearchResults.innerHTML = '<div class="search-empty-box">停留所データを検索しています...</div>';
+    var op = state.searchOp;
+
+    if (op === 'toei') {
+      global.BusApiClient.searchToeiStops(query)
+        .then(function (list) {
+          if (state.searchOp !== 'toei') return;
+          latestSearchResults = list;
+          renderSearchResults(op, list);
+        })
+        .catch(function (err) {
+          el.stopSearchResults.innerHTML = '<div class="search-empty-box">都営バス停留所の読込に失敗しました（' + escapeHtml(err.message || '通信エラー') + '）</div>';
+        });
+    } else if (op === 'kanto') {
+      global.BusApiClient.searchKantoStops(query)
+        .then(function (res) {
+          if (state.searchOp !== 'kanto') return;
+          if (res.needsToken) {
+            el.stopSearchResults.innerHTML =
+              '<div class="search-empty-box">' +
+              '<span>関東バスの全停留所を検索・LIVE表示するには、先にODPTアクセストークン（無料）を設定してください。</span>' +
+              '<button type="button" class="primary-btn small-btn" id="openSettingsFromSearchBtn">ODPTトークンを設定</button>' +
+              '</div>';
+            return;
+          }
+          latestSearchResults = res.results;
+          renderSearchResults(op, res.results);
+        })
+        .catch(function (err) {
+          el.stopSearchResults.innerHTML = '<div class="search-empty-box">関東バスGTFSの読込に失敗しました（' + escapeHtml(err.message || 'トークンまたは通信エラー') + '）</div>';
+        });
+    } else {
+      global.BusApiClient.searchOdakyuStops(query).then(function (list) {
+        if (state.searchOp !== 'odakyu') return;
+        latestSearchResults = list;
+        renderSearchResults(op, list);
+      });
+    }
+  }
+
+  function renderSearchResults(op, list) {
+    if (!list || list.length === 0) {
+      el.stopSearchResults.innerHTML = '<div class="search-empty-box">一致する停留所が見つかりませんでした。</div>';
+      return;
+    }
+
+    el.stopSearchResults.innerHTML = list.map(function (item, idx) {
+      var candidateId = 'custom_' + op + '_' + encodeURIComponent(item.name);
+      var already = isStopAlreadyAdded(candidateId);
+      var subText = '';
+      if (op === 'toei') {
+        subText = (item.kana ? item.kana + ' / ' : '') + '都営バス（' + (item.patternIds ? item.patternIds.length : 0) + '系統パターン）';
+      } else if (op === 'kanto') {
+        subText = '関東バス（標柱 ' + (item.stopIds ? item.stopIds.length : 1) + ' 箇所）';
+      } else {
+        subText = item.area || '小田急ハイウェイバス';
+      }
+
+      return '<button type="button" class="search-result-item" data-add-idx="' + idx + '">' +
+        '<div class="search-result-main">' +
+          '<span class="search-result-name">' + escapeHtml(item.name) + '</span>' +
+          '<span class="search-result-sub">' + escapeHtml(subText) + '</span>' +
+        '</div>' +
+        '<span class="search-result-action' + (already ? ' added' : '') + '">' + (already ? '追加済' : '＋ 追加') + '</span>' +
+      '</button>';
+    }).join('');
+  }
+
+  function handleAddStopFromSearch(idx) {
+    var item = latestSearchResults[idx];
+    if (!item) return;
+
+    var op = state.searchOp;
+    var stopObj;
+
+    if (op === 'toei') {
+      stopObj = {
+        id: 'custom_toei_' + encodeURIComponent(item.name),
+        name: item.name,
+        shortName: item.name,
+        area: '都営バス（カスタム追加）',
+        tag: '都営バス LIVE',
+        type: 'custom_toei',
+        isCustom: true,
+        toeiStopName: item.name,
+        toeiPoleIds: item.poleIds || [],
+        toeiPatternIds: item.patternIds || [],
+        destinations: []
+      };
+    } else if (op === 'kanto') {
+      stopObj = {
+        id: 'custom_kanto_' + encodeURIComponent(item.name),
+        name: item.name,
+        shortName: item.name,
+        area: '関東バス（カスタム追加）',
+        tag: '関東バス LIVE',
+        type: 'custom_kanto',
+        isCustom: true,
+        kantoStopName: item.name,
+        odptKeywords: [item.name],
+        destinations: []
+      };
+    } else {
+      stopObj = {
+        id: 'custom_odakyu_' + encodeURIComponent(item.name),
+        name: item.name,
+        shortName: item.name,
+        area: item.area || '小田急ハイウェイバス（カスタム追加）',
+        tag: '小田急高速 LIVE',
+        type: 'custom_odakyu',
+        isCustom: true,
+        odakyuStopName: item.name,
+        destinations: [
+          {
+            id: 'up',
+            label: 'バスタ新宿 方面（上り）',
+            shortLabel: 'バスタ新宿(上り)',
+            routes: [{
+              operator: 'highway_odakyu',
+              routeCode: '小田急高速',
+              odakyuDirection: 'up',
+              destinationName: 'バスタ新宿（新宿駅）',
+              via: '箱根線 上り（GPSリアルタイム）',
+              poleNumber: '上り',
+              sampleTimes: [],
+              liveLink: 'http://www.webbus.jp/routelist_hakone.php'
+            }]
+          },
+          {
+            id: 'down',
+            label: '御殿場・箱根 方面（下り）',
+            shortLabel: '御殿場・箱根(下り)',
+            routes: [{
+              operator: 'highway_odakyu',
+              routeCode: '小田急高速',
+              odakyuDirection: 'down',
+              destinationName: '御殿場駅・箱根桃源台',
+              via: '箱根線 下り（GPSリアルタイム）',
+              poleNumber: '下り',
+              sampleTimes: [],
+              liveLink: 'http://www.webbus.jp/routelist_hakone.php'
+            }]
+          }
+        ]
+      };
+    }
+
+    global.BusRoutesData.addCustomStop(stopObj);
+    closeAddStopModal();
+    showToast('「' + stopObj.name + '」を追加しました');
+    selectStopAndDest(stopObj.id, 'all');
   }
 
   function openSettingsModal() {
@@ -521,12 +739,56 @@
 
   function bindEvents() {
     el.stopTabs.addEventListener('click', function (e) {
+      var rem = e.target.closest('[data-remove-stop]');
+      if (rem) {
+        e.stopPropagation();
+        var removeId = rem.getAttribute('data-remove-stop');
+        global.BusRoutesData.removeCustomStop(removeId);
+        showToast('カスタム停留所を削除しました');
+        if (state.stopId === removeId) {
+          selectStopAndDest('nogata_kita', 'all');
+        } else {
+          renderStopTabs();
+        }
+        return;
+      }
       var btn = e.target.closest('[data-stop-id]');
       if (!btn) return;
       var stopId = btn.getAttribute('data-stop-id');
       if (stopId !== state.stopId) {
         selectStopAndDest(stopId, 'all');
       }
+    });
+
+    el.openAddStopBtn.addEventListener('click', openAddStopModal);
+    el.closeAddStopBtn.addEventListener('click', closeAddStopModal);
+    el.addStopModal.addEventListener('click', function (e) {
+      if (e.target === el.addStopModal) closeAddStopModal();
+      var tab = e.target.closest('[data-search-op]');
+      if (tab) {
+        state.searchOp = tab.getAttribute('data-search-op');
+        updateSearchOpUI();
+        runStopSearch(el.stopSearchInput.value);
+        return;
+      }
+      if (e.target.id === 'openSettingsFromSearchBtn') {
+        closeAddStopModal();
+        openSettingsModal();
+        return;
+      }
+      var itemBtn = e.target.closest('[data-add-idx]');
+      if (itemBtn) {
+        var idx = parseInt(itemBtn.getAttribute('data-add-idx'), 10);
+        handleAddStopFromSearch(idx);
+      }
+    });
+
+    el.stopSearchInput.addEventListener('input', function () {
+      if (state.searchDebounce) clearTimeout(state.searchDebounce);
+      var q = el.stopSearchInput.value;
+      state.searchDebounce = setTimeout(function () {
+        runStopSearch(q);
+      }, 220);
     });
 
     el.destChips.addEventListener('click', function (e) {
@@ -706,6 +968,12 @@
       favoritesBar: qs('favoritesBar'),
       stopAreaText: qs('stopAreaText'),
       stopTabs: qs('stopTabs'),
+      openAddStopBtn: qs('openAddStopBtn'),
+      addStopModal: qs('addStopModal'),
+      closeAddStopBtn: qs('closeAddStopBtn'),
+      stopSearchInput: qs('stopSearchInput'),
+      stopSearchHint: qs('stopSearchHint'),
+      stopSearchResults: qs('stopSearchResults'),
       destChips: qs('destChips'),
       favToggleBtn: qs('favToggleBtn'),
       favToggleIcon: qs('favToggleIcon'),

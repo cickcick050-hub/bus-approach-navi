@@ -321,6 +321,7 @@ html, body {
 }
 
 .stop-btn {
+  position: relative;
   border: 1.5px solid var(--border);
   background: var(--surface-alt);
   color: var(--text);
@@ -332,6 +333,45 @@ html, body {
   flex-direction: column;
   gap: 2px;
   transition: all 0.15s ease;
+}
+
+.stop-btn.is-custom {
+  padding-right: 28px;
+}
+
+.stop-remove-btn {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(148, 163, 184, 0.22);
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.stop-remove-btn:hover {
+  background: rgba(220, 38, 38, 0.18);
+  color: var(--error);
+}
+
+.add-stop-btn {
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
 }
 
 .stop-btn:active {
@@ -1159,6 +1199,124 @@ html, body {
 .guide-box a {
   color: var(--accent-text);
   font-weight: 700;
+}
+
+/* 停留所検索モーダル */
+.op-search-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.op-tab {
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  border-radius: 10px;
+  padding: 8px 6px;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.op-tab.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.search-input-wrap input {
+  width: 100%;
+  border: 1.5px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  border-radius: 11px;
+  padding: 10px 12px;
+  font-size: 14px;
+  font-family: inherit;
+}
+
+.search-input-wrap input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.search-hint {
+  font-size: 11.5px;
+  color: var(--text-soft);
+}
+
+.search-results-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.search-result-item {
+  width: 100%;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  border-radius: 11px;
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.search-result-item:hover {
+  border-color: var(--accent);
+}
+
+.search-result-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.search-result-name {
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.search-result-sub {
+  font-size: 11px;
+  color: var(--text-soft);
+}
+
+.search-result-action {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.search-result-action.added {
+  background: var(--border);
+  color: var(--text-soft);
+}
+
+.search-empty-box {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-soft);
+  background: var(--surface-alt);
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 
 /* トースト */

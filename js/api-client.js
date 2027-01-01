@@ -17,10 +17,13 @@
 
   // メモリキャッシュ
   var cache = {
-    toeiPatterns: {},       // patternId -> { id, title, stops: [{ index, poleId, name }] }
-    toeiTimetables: {},     // poleId -> [ timetableObj, ... ]
-    kantoPatterns: null,    // array of odpt:BusroutePattern
-    kantoPoles: null,       // map of poleId -> title
+    toeiPatterns: {},         // patternId -> { id, title, routeId, routeTitle, stops: [{ index, poleId, name }] }
+    toeiTimetables: {},       // poleId -> [ timetableObj, ... ]
+    toeiAllStopsIndex: null,  // [{ name, kana, poleIds, patternIds, lat, lng }, ...]
+    toeiAllStopsPromise: null,
+    kantoGtfs: null,          // GtfsZipLoader.parseGtfsZip の結果
+    kantoGtfsToken: '',
+    kantoGtfsPromise: null,
     lastToeiFetch: 0,
     lastToeiBuses: null
   };
@@ -42,8 +45,9 @@
         localStorage.removeItem(STORAGE_TOKEN_KEY);
       }
       // トークン変更時は関東バスキャッシュをクリア
-      cache.kantoPatterns = null;
-      cache.kantoPoles = null;
+      cache.kantoGtfs = null;
+      cache.kantoGtfsToken = '';
+      cache.kantoGtfsPromise = null;
     } catch (e) {
       // ignore storage errors
     }
@@ -143,8 +147,9 @@
     'odpt.BusroutePattern:Toei.Ou78.24104.1'
   ];
 
-  function ensureToeiPatternsLoaded() {
-    var missing = OU78_PATTERN_IDS.filter(function (id) {
+  function ensureToeiPatternsLoaded(patternIds) {
+    var targetIds = Array.isArray(patternIds) && patternIds.length > 0 ? patternIds : OU78_PATTERN_IDS;
+    var missing = targetIds.filter(function (id) {
       return !cache.toeiPatterns[id];
     });
     if (missing.length === 0) {
@@ -164,9 +169,14 @@
                 name: s['odpt:note'] || ''
               };
             }).sort(function (a, b) { return a.index - b.index; });
+            var routeTitle = (p['dc:title'] || '').split(' ')[0] || '';
+            var terminalName = order.length > 0 ? order[order.length - 1].name : '';
             cache.toeiPatterns[id] = {
               id: id,
               title: p['dc:title'] || '',
+              routeId: p['odpt:busroute'] || '',
+              routeCode: routeTitle,
+              terminalName: terminalName,
               note: p['odpt:note'] || '',
               stops: order
             };
@@ -179,6 +189,224 @@
 
     return Promise.all(tasks).then(function () {
       return cache.toeiPatterns;
+    });
+  }
+
+  /**
+   * 都営バスの全停留所インデックスを読み込む（検索モーダル用・初回キャッシュ）
+   */
+  function ensureToeiStopsIndexLoaded() {
+    if (cache.toeiAllStopsIndex) {
+      return Promise.resolve(cache.toeiAllStopsIndex);
+    }
+    if (cache.toeiAllStopsPromise) {
+      return cache.toeiAllStopsPromise;
+    }
+    var url = PUBLIC_API_BASE + '/odpt:BusstopPole?odpt:operator=odpt.Operator:Toei';
+    cache.toeiAllStopsPromise = fetchJson(url, 20000).then(function (poles) {
+      var byName = {};
+      var list = [];
+      (Array.isArray(poles) ? poles : []).forEach(function (p) {
+        var name = (p['dc:title'] || '').trim();
+        var sameAs = p['owl:sameAs'] || '';
+        if (!name || !sameAs) return;
+        var patterns = Array.isArray(p['odpt:busroutePattern']) ? p['odpt:busroutePattern'] : [];
+        if (!byName[name]) {
+          byName[name] = {
+            name: name,
+            kana: (p['odpt:kana'] || '').trim(),
+            poleIds: [],
+            patternIds: [],
+            lat: p['geo:lat'] || null,
+            lng: p['geo:long'] || null
+          };
+          list.push(byName[name]);
+        }
+        if (byName[name].poleIds.indexOf(sameAs) === -1) {
+          byName[name].poleIds.push(sameAs);
+        }
+        patterns.forEach(function (pat) {
+          if (byName[name].patternIds.indexOf(pat) === -1) {
+            byName[name].patternIds.push(pat);
+          }
+        });
+      });
+      list.sort(function (a, b) {
+        return (a.kana || a.name).localeCompare(b.kana || b.name, 'ja');
+      });
+      cache.toeiAllStopsIndex = list;
+      cache.toeiAllStopsPromise = null;
+      return list;
+    }).catch(function (err) {
+      cache.toeiAllStopsPromise = null;
+      throw err;
+    });
+    return cache.toeiAllStopsPromise;
+  }
+
+  function searchToeiStops(query) {
+    var q = (query || '').trim().toLowerCase();
+    return ensureToeiStopsIndexLoaded().then(function (list) {
+      if (!q) return list.slice(0, 25);
+      var hits = [];
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i];
+        if (item.name.toLowerCase().indexOf(q) !== -1 || (item.kana && item.kana.toLowerCase().indexOf(q) !== -1)) {
+          hits.push(item);
+          if (hits.length >= 30) break;
+        }
+      }
+      return hits;
+    });
+  }
+
+  /**
+   * ユーザーが任意追加した都営バス停留所のリアルタイム接近情報を動的取得
+   */
+  function fetchDynamicToeiStop(stopObj, destId, now) {
+    var poleIds = stopObj.toeiPoleIds || [];
+    var patternIds = (stopObj.toeiPatternIds || []).slice(0, 18); // 多すぎる場合の上限保護
+
+    // poleIds / patternIds が空の場合は名称で再取得
+    var prepTask = (poleIds.length > 0 && patternIds.length > 0)
+      ? Promise.resolve({ poleIds: poleIds, patternIds: patternIds })
+      : fetchJson(PUBLIC_API_BASE + '/odpt:BusstopPole?odpt:operator=odpt.Operator:Toei&dc:title=' + encodeURIComponent(stopObj.toeiStopName || stopObj.name))
+          .then(function (arr) {
+            var pIds = [];
+            var patIds = [];
+            (Array.isArray(arr) ? arr : []).forEach(function (p) {
+              if (p['owl:sameAs']) pIds.push(p['owl:sameAs']);
+              (p['odpt:busroutePattern'] || []).forEach(function (pat) {
+                if (patIds.indexOf(pat) === -1) patIds.push(pat);
+              });
+            });
+            return { poleIds: pIds, patternIds: patIds.slice(0, 18) };
+          });
+
+    return prepTask.then(function (meta) {
+      return ensureToeiPatternsLoaded(meta.patternIds).then(function (patternsMap) {
+        // 通過系統 (odpt:busroute) と行き先グループを構築
+        var routeIds = [];
+        var destGroups = {}; // key: routeCode + '|' + terminalName
+        var poleIdsToLoad = meta.poleIds.slice(0, 6);
+
+        meta.patternIds.forEach(function (patId) {
+          var pat = patternsMap[patId];
+          if (!pat || !pat.stops || pat.stops.length === 0) return;
+
+          // この停留所が終点になっているパターン（降車専用）は除外
+          var targetIdx = -1;
+          var matchedPoleId = '';
+          for (var i = 0; i < pat.stops.length; i++) {
+            if (meta.poleIds.indexOf(pat.stops[i].poleId) !== -1 || pat.stops[i].name === stopObj.name) {
+              targetIdx = i;
+              matchedPoleId = pat.stops[i].poleId;
+              break;
+            }
+          }
+          if (targetIdx === -1 || targetIdx >= pat.stops.length - 1) return;
+
+          if (pat.routeId && routeIds.indexOf(pat.routeId) === -1) {
+            routeIds.push(pat.routeId);
+          }
+
+          var term = pat.terminalName || pat.title;
+          var code = pat.routeCode || '都バス';
+          var dKey = term;
+          if (!destGroups[dKey]) {
+            destGroups[dKey] = {
+              id: 'dyn_' + encodeURIComponent(term),
+              label: term + ' 方面',
+              shortLabel: term,
+              routesByCode: {}
+            };
+          }
+          if (!destGroups[dKey].routesByCode[code]) {
+            destGroups[dKey].routesByCode[code] = {
+              operator: 'toei',
+              routeCode: code,
+              destinationName: term,
+              via: pat.stops[Math.min(pat.stops.length - 1, targetIdx + 1)].name + ' 方面',
+              poleNumber: '',
+              toeiPatterns: [],
+              toeiPoleId: matchedPoleId,
+              targetStopName: stopObj.name
+            };
+          }
+          if (destGroups[dKey].routesByCode[code].toeiPatterns.indexOf(patId) === -1) {
+            destGroups[dKey].routesByCode[code].toeiPatterns.push(patId);
+          }
+        });
+
+        var dynamicDestinations = Object.keys(destGroups).map(function (k) {
+          var g = destGroups[k];
+          return {
+            id: g.id,
+            label: g.label,
+            shortLabel: g.shortLabel,
+            routes: Object.keys(g.routesByCode).map(function (rc) { return g.routesByCode[rc]; })
+          };
+        });
+
+        // 選択中の行き先で絞り込み
+        var selectedRoutes = [];
+        dynamicDestinations.forEach(function (d) {
+          if (destId === 'all' || d.id === destId) {
+            d.routes.forEach(function (r) { selectedRoutes.push(r); });
+          }
+        });
+
+        if (selectedRoutes.length === 0) {
+          return {
+            stop: stopObj,
+            destId: destId,
+            fetchedAt: now,
+            items: [],
+            dynamicDestinations: dynamicDestinations,
+            hasToeiLive: true,
+            hasPrivateLive: false,
+            usingDemo: false
+          };
+        }
+
+        // 各系統のリアルタイム車両を並列取得
+        var busTasks = routeIds.slice(0, 8).map(function (rid) {
+          var u = PUBLIC_API_BASE + '/odpt:Bus?odpt:operator=odpt.Operator:Toei&odpt:busroute=' + encodeURIComponent(rid);
+          return fetchJson(u).catch(function () { return []; });
+        });
+
+        return Promise.all([
+          Promise.all(busTasks),
+          Promise.all(poleIdsToLoad.map(ensureToeiTimetableLoaded))
+        ]).then(function (res) {
+          var liveBuses = [];
+          res[0].forEach(function (arr) {
+            if (Array.isArray(arr)) liveBuses = liveBuses.concat(arr);
+          });
+          var poleTimetableMap = {};
+          poleIdsToLoad.forEach(function (pid, idx) {
+            poleTimetableMap[pid] = res[1][idx] || [];
+          });
+
+          var items = buildToeiItemsFromLive(selectedRoutes, patternsMap, liveBuses, poleTimetableMap, now);
+          items.sort(function (a, b) {
+            var scoreA = a.noActiveBus ? 9999 : (a.estMinutes !== null && a.estMinutes !== undefined ? a.estMinutes : 500);
+            var scoreB = b.noActiveBus ? 9999 : (b.estMinutes !== null && b.estMinutes !== undefined ? b.estMinutes : 500);
+            return scoreA - scoreB;
+          });
+
+          return {
+            stop: stopObj,
+            destId: destId,
+            fetchedAt: now,
+            items: items,
+            dynamicDestinations: dynamicDestinations,
+            hasToeiLive: true,
+            hasPrivateLive: false,
+            usingDemo: false
+          };
+        });
+      });
     });
   }
 
@@ -287,6 +515,145 @@
     };
   }
 
+  function buildToeiItemsFromLive(routes, patternsMap, liveBuses, poleTimetableMap, now) {
+    var items = [];
+
+    routes.forEach(function (route) {
+      var allowedPatterns = route.toeiPatterns || [];
+      var matchingVehicles = [];
+
+      liveBuses.forEach(function (bus) {
+        var patId = bus['odpt:busroutePattern'];
+        if (allowedPatterns.indexOf(patId) === -1) return;
+
+        var pattern = patternsMap[patId];
+        if (!pattern || !pattern.stops || pattern.stops.length === 0) return;
+
+        var stops = pattern.stops;
+        var targetStop = null;
+        var fromStop = null;
+        var toStop = null;
+
+        for (var i = 0; i < stops.length; i++) {
+          var s = stops[i];
+          if (s.poleId === route.toeiPoleId || (route.targetStopName && s.name === route.targetStopName)) {
+            targetStop = s;
+          }
+          if (s.poleId === bus['odpt:fromBusstopPole']) {
+            fromStop = s;
+          }
+          if (s.poleId === bus['odpt:toBusstopPole']) {
+            toStop = s;
+          }
+        }
+
+        if (!targetStop || !fromStop) return;
+
+        // すでに目的停留所を通過した車両は除外
+        if (fromStop.index > targetStop.index) return;
+        if (fromStop.index === targetStop.index && toStop && toStop.index > targetStop.index) return;
+
+        var stopsAway = targetStop.index - fromStop.index;
+        var isArriving = (stopsAway === 0) || (stopsAway === 1 && toStop && toStop.index === targetStop.index);
+
+        // 経過秒数で予測分数を微調整
+        var elapsedSec = 0;
+        if (bus['odpt:fromBusstopPoleTime']) {
+          var t = Date.parse(bus['odpt:fromBusstopPoleTime']);
+          if (!isNaN(t)) {
+            elapsedSec = Math.max(0, Math.min(180, (now.getTime() - t) / 1000));
+          }
+        }
+        var estMinutes;
+        if (stopsAway === 0) {
+          estMinutes = 0;
+        } else if (stopsAway === 1) {
+          estMinutes = elapsedSec > 60 ? 1 : 2;
+        } else {
+          estMinutes = Math.max(2, Math.round(stopsAway * 1.9 - elapsedSec / 90));
+        }
+
+        var locationText;
+        if (stopsAway === 0) {
+          locationText = targetStop.name + ' に停車中・まもなく発車';
+        } else if (toStop) {
+          locationText = '「' + fromStop.name + '」出発 → 「' + toStop.name + '」へ走行中';
+        } else {
+          locationText = '「' + fromStop.name + '」付近を走行中';
+        }
+
+        matchingVehicles.push({
+          busNumber: bus['odpt:busNumber'] || '',
+          stopsAway: stopsAway,
+          isArriving: isArriving,
+          estMinutes: estMinutes,
+          locationText: locationText,
+          updatedAt: bus['dc:date'] || '',
+          lane: buildStopLane(stops, fromStop.index, targetStop.index, stopsAway === 0)
+        });
+      });
+
+      matchingVehicles.sort(function (a, b) {
+        if (a.stopsAway !== b.stopsAway) return a.stopsAway - b.stopsAway;
+        return a.estMinutes - b.estMinutes;
+      });
+
+      var upcomingTimetable = extractUpcomingToeiTimetable(
+        poleTimetableMap[route.toeiPoleId] || [],
+        allowedPatterns,
+        now
+      );
+
+      if (matchingVehicles.length > 0) {
+        matchingVehicles.slice(0, 2).forEach(function (v, idx) {
+          items.push({
+            operatorId: 'toei',
+            routeCode: route.routeCode,
+            destinationName: route.destinationName,
+            via: route.via,
+            poleNumber: route.poleNumber,
+            mode: 'live',
+            modeLabel: 'LIVE 実データ',
+            stopsAway: v.stopsAway,
+            isArriving: v.isArriving,
+            estMinutes: v.estMinutes,
+            locationText: v.locationText,
+            busNumber: v.busNumber,
+            lane: v.lane,
+            isSecondBus: idx > 0,
+            updatedAt: v.updatedAt,
+            timetable: idx === 0 ? upcomingTimetable : [],
+            calendarLabel: getCalendarLabel(now),
+            officialUrl: global.BusRoutesData.OPERATORS.toei.officialUrl
+          });
+        });
+      } else {
+        var nextTt = upcomingTimetable.length > 0 ? upcomingTimetable[0] : null;
+        items.push({
+          operatorId: 'toei',
+          routeCode: route.routeCode,
+          destinationName: route.destinationName,
+          via: route.via,
+          poleNumber: route.poleNumber,
+          mode: 'live',
+          modeLabel: 'LIVE 実データ',
+          noActiveBus: true,
+          stopsAway: null,
+          isArriving: false,
+          estMinutes: nextTt ? nextTt.diffMin : null,
+          locationText: nextTt
+            ? '現在接近中の車両なし（次の定刻 ' + nextTt.time + ' 発）'
+            : '現在接近中の車両はありません（本日の運行終了または始発待ち）',
+          timetable: upcomingTimetable,
+          calendarLabel: getCalendarLabel(now),
+          officialUrl: global.BusRoutesData.OPERATORS.toei.officialUrl
+        });
+      }
+    });
+
+    return items;
+  }
+
   function fetchToeiApproaches(routes, now) {
     if (!routes || routes.length === 0) {
       return Promise.resolve({ items: [], status: 'none' });
@@ -302,7 +669,7 @@
     var liveUrl = PUBLIC_API_BASE + '/odpt:Bus?odpt:operator=odpt.Operator:Toei&odpt:busroute=odpt.Busroute:Toei.Ou78';
 
     return Promise.all([
-      ensureToeiPatternsLoaded(),
+      ensureToeiPatternsLoaded(OU78_PATTERN_IDS),
       fetchJson(liveUrl),
       Promise.all(poleIds.map(ensureToeiTimetableLoaded))
     ]).then(function (results) {
@@ -315,145 +682,9 @@
         poleTimetableMap[pid] = timetablesList[idx] || [];
       });
 
-      var items = [];
-
-      routes.forEach(function (route) {
-        var allowedPatterns = route.toeiPatterns || [];
-        var matchingVehicles = [];
-
-        liveBuses.forEach(function (bus) {
-          var patId = bus['odpt:busroutePattern'];
-          if (allowedPatterns.indexOf(patId) === -1) return;
-
-          var pattern = patternsMap[patId];
-          if (!pattern || !pattern.stops || pattern.stops.length === 0) return;
-
-          var stops = pattern.stops;
-          var targetStop = null;
-          var fromStop = null;
-          var toStop = null;
-
-          for (var i = 0; i < stops.length; i++) {
-            var s = stops[i];
-            if (s.poleId === route.toeiPoleId || (route.targetStopName && s.name === route.targetStopName)) {
-              targetStop = s;
-            }
-            if (s.poleId === bus['odpt:fromBusstopPole']) {
-              fromStop = s;
-            }
-            if (s.poleId === bus['odpt:toBusstopPole']) {
-              toStop = s;
-            }
-          }
-
-          if (!targetStop || !fromStop) return;
-
-          // すでに目的停留所を通過した車両は除外
-          if (fromStop.index > targetStop.index) return;
-          if (fromStop.index === targetStop.index && toStop && toStop.index > targetStop.index) return;
-
-          var stopsAway = targetStop.index - fromStop.index;
-          var isArriving = (stopsAway === 0) || (stopsAway === 1 && toStop && toStop.index === targetStop.index);
-
-          // 経過秒数で予測分数を微調整
-          var elapsedSec = 0;
-          if (bus['odpt:fromBusstopPoleTime']) {
-            var t = Date.parse(bus['odpt:fromBusstopPoleTime']);
-            if (!isNaN(t)) {
-              elapsedSec = Math.max(0, Math.min(180, (now.getTime() - t) / 1000));
-            }
-          }
-          var estMinutes;
-          if (stopsAway === 0) {
-            estMinutes = 0;
-          } else if (stopsAway === 1) {
-            estMinutes = elapsedSec > 60 ? 1 : 2;
-          } else {
-            estMinutes = Math.max(2, Math.round(stopsAway * 1.9 - elapsedSec / 90));
-          }
-
-          var locationText;
-          if (stopsAway === 0) {
-            locationText = targetStop.name + ' に停車中・まもなく発車';
-          } else if (toStop) {
-            locationText = '「' + fromStop.name + '」出発 → 「' + toStop.name + '」へ走行中';
-          } else {
-            locationText = '「' + fromStop.name + '」付近を走行中';
-          }
-
-          matchingVehicles.push({
-            busNumber: bus['odpt:busNumber'] || '',
-            stopsAway: stopsAway,
-            isArriving: isArriving,
-            estMinutes: estMinutes,
-            locationText: locationText,
-            updatedAt: bus['dc:date'] || '',
-            lane: buildStopLane(stops, fromStop.index, targetStop.index, stopsAway === 0)
-          });
-        });
-
-        matchingVehicles.sort(function (a, b) {
-          if (a.stopsAway !== b.stopsAway) return a.stopsAway - b.stopsAway;
-          return a.estMinutes - b.estMinutes;
-        });
-
-        var upcomingTimetable = extractUpcomingToeiTimetable(
-          poleTimetableMap[route.toeiPoleId] || [],
-          allowedPatterns,
-          now
-        );
-
-        // 接近中の車両があれば上位2台までカード化、なければ時刻表ベースの待機カード
-        if (matchingVehicles.length > 0) {
-          matchingVehicles.slice(0, 2).forEach(function (v, idx) {
-            items.push({
-              operatorId: 'toei',
-              routeCode: route.routeCode,
-              destinationName: route.destinationName,
-              via: route.via,
-              poleNumber: route.poleNumber,
-              mode: 'live',
-              modeLabel: 'LIVE 実データ',
-              stopsAway: v.stopsAway,
-              isArriving: v.isArriving,
-              estMinutes: v.estMinutes,
-              locationText: v.locationText,
-              busNumber: v.busNumber,
-              lane: v.lane,
-              isSecondBus: idx > 0,
-              updatedAt: v.updatedAt,
-              timetable: idx === 0 ? upcomingTimetable : [],
-              calendarLabel: getCalendarLabel(now),
-              officialUrl: global.BusRoutesData.OPERATORS.toei.officialUrl
-            });
-          });
-        } else {
-          var nextTt = upcomingTimetable.length > 0 ? upcomingTimetable[0] : null;
-          items.push({
-            operatorId: 'toei',
-            routeCode: route.routeCode,
-            destinationName: route.destinationName,
-            via: route.via,
-            poleNumber: route.poleNumber,
-            mode: 'live',
-            modeLabel: 'LIVE 実データ',
-            noActiveBus: true,
-            stopsAway: null,
-            isArriving: false,
-            estMinutes: nextTt ? nextTt.diffMin : null,
-            locationText: nextTt
-              ? '現在接近中の車両なし（次の定刻 ' + nextTt.time + ' 発）'
-              : '現在接近中の車両はありません（本日の運行終了または始発待ち）',
-            timetable: upcomingTimetable,
-            calendarLabel: getCalendarLabel(now),
-            officialUrl: global.BusRoutesData.OPERATORS.toei.officialUrl
-          });
-        }
-      });
-
+      var items = buildToeiItemsFromLive(routes, patternsMap, liveBuses, poleTimetableMap, now);
       return { items: items, status: 'live', liveCount: liveBuses.length };
     }).catch(function (err) {
-      // ネットワークエラー時はエラー状態付きカードを返す
       var items = routes.map(function (route) {
         return {
           operatorId: 'toei',
@@ -549,22 +780,115 @@
     return items;
   }
 
+  function ensureKantoGtfsLoaded(token) {
+    if (!token) return Promise.reject(new Error('ODPTトークンが未設定です'));
+    if (cache.kantoGtfs && cache.kantoGtfsToken === token) {
+      return Promise.resolve(cache.kantoGtfs);
+    }
+    if (cache.kantoGtfsPromise && cache.kantoGtfsToken === token) {
+      return cache.kantoGtfsPromise;
+    }
+    var url = PRIVATE_API_BASE + '/files/odpt/KantoBus/AllLines.zip?date=current&acl:consumerKey=' + encodeURIComponent(token);
+    cache.kantoGtfsToken = token;
+    cache.kantoGtfsPromise = fetchArrayBuffer(url, 25000)
+      .then(function (buf) {
+        return global.GtfsZipLoader.parseGtfsZip(buf);
+      })
+      .then(function (gtfs) {
+        cache.kantoGtfs = gtfs;
+        cache.kantoGtfsPromise = null;
+        return gtfs;
+      })
+      .catch(function (err) {
+        cache.kantoGtfsPromise = null;
+        throw err;
+      });
+    return cache.kantoGtfsPromise;
+  }
+
+  function searchKantoStops(query) {
+    var token = getSavedToken();
+    if (!token) {
+      return Promise.resolve({ needsToken: true, results: [] });
+    }
+    var q = (query || '').trim().toLowerCase();
+    return ensureKantoGtfsLoaded(token).then(function (gtfs) {
+      var list = gtfs.uniqueStopNames || [];
+      if (!q) return { needsToken: false, results: list.slice(0, 25) };
+      var hits = [];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].name.toLowerCase().indexOf(q) !== -1) {
+          hits.push(list[i]);
+          if (hits.length >= 30) break;
+        }
+      }
+      return { needsToken: false, results: hits };
+    });
+  }
+
+  function searchOdakyuStops(query) {
+    var q = (query || '').trim().toLowerCase();
+    var list = global.BusRoutesData.ODAKYU_HIGHWAY_STOPS || [];
+    if (!q) return Promise.resolve(list);
+    return Promise.resolve(list.filter(function (s) {
+      return s.name.toLowerCase().indexOf(q) !== -1 || s.area.toLowerCase().indexOf(q) !== -1;
+    }));
+  }
+
+  function formatUnixHHMM(sec) {
+    if (!sec) return '';
+    var d = new Date(sec * 1000);
+    return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+
+  function collectMatchingKantoStopIds(gtfs, keywords) {
+    var stopIdSet = {};
+    var names = Object.keys(gtfs.stopsByName || {});
+    // まず完全一致
+    keywords.forEach(function (kw) {
+      var ids = gtfs.stopsByName[kw];
+      if (ids) {
+        ids.forEach(function (id) { stopIdSet[id] = true; });
+      }
+    });
+    // 完全一致がない場合は部分一致（例：「野方駅」で「野方駅南口」等を拾う）
+    if (Object.keys(stopIdSet).length === 0) {
+      names.forEach(function (n) {
+        var hit = keywords.some(function (kw) { return n.indexOf(kw) !== -1 || kw.indexOf(n) !== -1; });
+        if (hit) {
+          gtfs.stopsByName[n].forEach(function (id) { stopIdSet[id] = true; });
+        }
+      });
+    }
+    return stopIdSet;
+  }
+
   function fetchPrivateOperatorLive(operatorId, routes, stopObj, token, now) {
-    var opDef = global.BusRoutesData.OPERATORS[operatorId];
-    var odptOp = opDef.odptOperator;
-    var keyParam = 'acl:consumerKey=' + encodeURIComponent(token);
+    if (operatorId === 'kanto') {
+      // 関東バスは GTFS-JP + GTFS-RT を主軸に精密照合（失敗時のみ odpt:Bus JSON を試行）
+      return fetchKantoGtfsRt(routes, stopObj, token, now).catch(function (gtfsErr) {
+        if (gtfsErr.status === 401 || gtfsErr.status === 403) {
+          return handlePrivateError(operatorId, routes, gtfsErr, now);
+        }
+        var opDef = global.BusRoutesData.OPERATORS[operatorId];
+        var busUrl = PRIVATE_API_BASE + '/odpt:Bus?odpt:operator=' + encodeURIComponent(opDef.odptOperator) + '&acl:consumerKey=' + encodeURIComponent(token);
+        return fetchJson(busUrl).then(function (buses) {
+          if (Array.isArray(buses) && buses.length > 0) {
+            return parseOdptJsonBuses(operatorId, buses, routes, stopObj, token, now);
+          }
+          return handlePrivateError(operatorId, routes, gtfsErr, now);
+        }).catch(function () {
+          return handlePrivateError(operatorId, routes, gtfsErr, now);
+        });
+      });
+    }
 
-    // まずODPT JSON API (odpt:Bus) を試行し、未対応・空の場合は関東バスなら GTFS-RT を試行
-    var busUrl = PRIVATE_API_BASE + '/odpt:Bus?odpt:operator=' + encodeURIComponent(odptOp) + '&' + keyParam;
-
-    return fetchJson(busUrl)
+    var opDef2 = global.BusRoutesData.OPERATORS[operatorId];
+    var busUrl2 = PRIVATE_API_BASE + '/odpt:Bus?odpt:operator=' + encodeURIComponent(opDef2.odptOperator) + '&acl:consumerKey=' + encodeURIComponent(token);
+    return fetchJson(busUrl2)
       .then(function (buses) {
         if (Array.isArray(buses) && buses.length > 0) {
           return parseOdptJsonBuses(operatorId, buses, routes, stopObj, token, now);
-        }
-        // JSONのodpt:Busが空の場合、関東バスならGTFS-RTエンドポイントを試す
-        if (operatorId === 'kanto') {
-          return fetchKantoGtfsRt(routes, stopObj, token, now);
         }
         return {
           items: buildNoLiveOrFallback(operatorId, routes, now, 'ODPT APIに接続しましたが、現在リアルタイム車両データが空です'),
@@ -572,11 +896,6 @@
         };
       })
       .catch(function (err) {
-        if (operatorId === 'kanto' && err.status !== 401 && err.status !== 403) {
-          return fetchKantoGtfsRt(routes, stopObj, token, now).catch(function (gtfsErr) {
-            return handlePrivateError(operatorId, routes, gtfsErr, now);
-          });
-        }
         return handlePrivateError(operatorId, routes, err, now);
       });
   }
@@ -685,12 +1004,13 @@
     return { items: items, status: 'live', liveCount: buses.length };
   }
 
-  function fetchKantoGtfsRt(routes, stopObj, token, now) {
+  function fetchKantoGtfsRt(routes, stopObj, token, now, isDynamicCustom, destId) {
     var keyParam = 'acl:consumerKey=' + encodeURIComponent(token);
     var tripUpdateUrl = PRIVATE_API_BASE + '/gtfs/realtime/odpt_KantoBus_AllLines_trip_update?' + keyParam;
     var vehicleUrl = PRIVATE_API_BASE + '/gtfs/realtime/odpt_KantoBus_AllLines_vehicle?' + keyParam;
 
     return Promise.all([
+      ensureKantoGtfsLoaded(token).catch(function () { return null; }),
       fetchArrayBuffer(tripUpdateUrl).then(function (buf) {
         return global.GtfsRtDecoder.decodeFeedMessage(buf);
       }),
@@ -698,63 +1018,206 @@
         return global.GtfsRtDecoder.decodeFeedMessage(buf);
       }).catch(function () { return { entity: [] }; })
     ]).then(function (res) {
-      var tuFeed = res[0] || { entity: [] };
-      var vpFeed = res[1] || { entity: [] };
+      var gtfs = res[0];
+      var tuFeed = res[1] || { entity: [] };
+      var vpFeed = res[2] || { entity: [] };
       var nowSec = Math.floor(now.getTime() / 1000);
 
-      // GTFS-RTのtripId/routeIdから系統名・予測到着を抽出
-      var activeTrips = [];
+      // VehiclePosition を tripId で索引化
+      var vehicleByTrip = {};
+      (vpFeed.entity || []).forEach(function (ent) {
+        if (!ent.vehicle) return;
+        var vp = ent.vehicle;
+        var tid = (vp.trip && vp.trip.tripId) || '';
+        if (tid) vehicleByTrip[tid] = vp;
+      });
+
+      var keywords = stopObj.odptKeywords || [stopObj.kantoStopName || stopObj.name];
+      var targetStopIdSet = gtfs ? collectMatchingKantoStopIds(gtfs, keywords) : {};
+      var hasTargetStopIds = Object.keys(targetStopIdSet).length > 0;
+
+      // 対象停留所に停車予定のリアルタイム便をすべて抽出
+      var stopApproaches = [];
       (tuFeed.entity || []).forEach(function (ent) {
         if (!ent.tripUpdate) return;
         var tu = ent.tripUpdate;
         var trip = tu.trip || {};
+        var tripId = trip.tripId || '';
+        var tripMeta = (gtfs && gtfs.tripsById[tripId]) || {};
+        var routeId = trip.routeId || tripMeta.routeId || '';
+        var routeMeta = (gtfs && gtfs.routesById[routeId]) || {};
+
         var updates = tu.stopTimeUpdate || [];
-        var nextStopUpdate = null;
+        var matchedStu = null;
+        var currentNextStu = null;
+        var stopsAwayEst = null;
+
         for (var i = 0; i < updates.length; i++) {
-          var arrTime = (updates[i].arrival && updates[i].arrival.time) || (updates[i].departure && updates[i].departure.time) || 0;
-          if (arrTime >= nowSec - 60) {
-            nextStopUpdate = updates[i];
-            break;
+          var stu = updates[i];
+          var evTime = (stu.arrival && stu.arrival.time) || (stu.departure && stu.departure.time) || 0;
+          if (!currentNextStu && evTime >= nowSec - 60) {
+            currentNextStu = { stu: stu, idx: i };
+          }
+          if (hasTargetStopIds && stu.stopId && targetStopIdSet[stu.stopId]) {
+            if (evTime === 0 || (evTime >= nowSec - 60 && evTime <= nowSec + 5400)) {
+              matchedStu = { stu: stu, idx: i, time: evTime };
+              break;
+            }
           }
         }
-        var delaySec = tu.delay || (nextStopUpdate && nextStopUpdate.arrival && nextStopUpdate.arrival.delay) || 0;
-        activeTrips.push({
-          routeId: trip.routeId || '',
-          tripId: trip.tripId || '',
+
+        if (hasTargetStopIds && !matchedStu) return;
+
+        var targetTime = matchedStu ? matchedStu.time : (currentNextStu ? ((currentNextStu.stu.arrival && currentNextStu.stu.arrival.time) || (currentNextStu.stu.departure && currentNextStu.stu.departure.time) || 0) : 0);
+        if (matchedStu && currentNextStu) {
+          stopsAwayEst = Math.max(0, matchedStu.idx - currentNextStu.idx + 1);
+        }
+
+        var delaySec = 0;
+        if (matchedStu && matchedStu.stu.arrival && typeof matchedStu.stu.arrival.delay === 'number') {
+          delaySec = matchedStu.stu.arrival.delay;
+        } else if (typeof tu.delay === 'number') {
+          delaySec = tu.delay;
+        }
+
+        var diffMin = targetTime ? Math.max(0, Math.round((targetTime - nowSec) / 60)) : null;
+        var vp = vehicleByTrip[tripId] || null;
+        var curStopName = '';
+        if (vp && vp.stopId && gtfs && gtfs.stopsById[vp.stopId]) {
+          curStopName = gtfs.stopsById[vp.stopId].name;
+        } else if (currentNextStu && currentNextStu.stu.stopId && gtfs && gtfs.stopsById[currentNextStu.stu.stopId]) {
+          curStopName = gtfs.stopsById[currentNextStu.stu.stopId].name;
+        }
+
+        var routeCode = routeMeta.shortName || routeMeta.longName || routeId || '関東バス';
+        var headsign = tripMeta.headsign || routeMeta.longName || '';
+        var polePlatform = (matchedStu && gtfs && gtfs.stopsById[matchedStu.stu.stopId] && gtfs.stopsById[matchedStu.stu.stopId].platform) || '';
+        var vehicleLabel = (tu.vehicle && (tu.vehicle.label || tu.vehicle.id)) || (vp && vp.vehicle && (vp.vehicle.label || vp.vehicle.id)) || '';
+
+        stopApproaches.push({
+          tripId: tripId,
+          routeCode: routeCode,
+          routeLong: routeMeta.longName || '',
+          headsign: headsign,
+          polePlatform: polePlatform,
+          targetTime: targetTime,
+          diffMin: diffMin,
           delayMin: Math.round(delaySec / 60),
-          nextStopId: nextStopUpdate ? nextStopUpdate.stopId : '',
-          nextTime: nextStopUpdate && nextStopUpdate.arrival ? nextStopUpdate.arrival.time : 0,
-          vehicleId: (tu.vehicle && (tu.vehicle.label || tu.vehicle.id)) || ''
+          stopsAway: stopsAwayEst,
+          curStopName: curStopName,
+          vehicleId: vehicleLabel
         });
       });
 
+      stopApproaches.sort(function (a, b) {
+        var ta = a.targetTime || 9e12;
+        var tb = b.targetTime || 9e12;
+        return ta - tb;
+      });
+
+      // カスタム追加した関東バス停留所の場合：全接近便＋動的行き先リストをそのまま返す
+      if (isDynamicCustom) {
+        var destMap = {};
+        stopApproaches.forEach(function (a) {
+          var dName = a.headsign || a.routeCode || '運行中';
+          var dId = 'kdyn_' + encodeURIComponent(dName);
+          if (!destMap[dId]) {
+            destMap[dId] = { id: dId, label: dName + ' 方面', shortLabel: dName };
+          }
+          a.dynDestId = dId;
+        });
+
+        var dynDests = Object.keys(destMap).map(function (k) { return destMap[k]; });
+        var filtered = (!destId || destId === 'all')
+          ? stopApproaches
+          : stopApproaches.filter(function (a) { return a.dynDestId === destId; });
+
+        var dynItems = filtered.slice(0, 12).map(function (a) {
+          var delayNote = a.delayMin > 1 ? ('約' + a.delayMin + '分遅れ') : 'ほぼ定刻';
+          var arrStr = a.targetTime ? (formatUnixHHMM(a.targetTime) + '頃着') : '';
+          var locParts = [];
+          if (a.curStopName) locParts.push('現在「' + a.curStopName + '」付近');
+          if (arrStr) locParts.push(arrStr);
+          locParts.push(delayNote);
+
+          return {
+            operatorId: 'kanto',
+            routeCode: a.routeCode,
+            destinationName: a.headsign || a.routeLong || '関東バス',
+            via: a.routeLong || '関東バス リアルタイム運行便',
+            poleNumber: a.polePlatform ? (a.polePlatform + '番') : '',
+            mode: 'live',
+            modeLabel: 'LIVE GTFS-RT',
+            stopsAway: a.stopsAway,
+            isArriving: (a.diffMin !== null && a.diffMin <= 3) || (a.stopsAway !== null && a.stopsAway <= 1),
+            estMinutes: a.diffMin,
+            busNumber: a.vehicleId,
+            locationText: locParts.join(' / '),
+            officialUrl: global.BusRoutesData.OPERATORS.kanto.officialUrl
+          };
+        });
+
+        if (dynItems.length === 0) {
+          dynItems.push({
+            operatorId: 'kanto',
+            routeCode: '関東バス',
+            destinationName: stopObj.name,
+            via: 'GTFS-RT 照会済',
+            mode: 'live',
+            modeLabel: 'LIVE GTFS-RT',
+            noActiveBus: true,
+            locationText: '現在この停留所へ接近中の関東バス便は見つかりませんでした（全' + (tuFeed.entity || []).length + '便照会済）',
+            officialUrl: global.BusRoutesData.OPERATORS.kanto.officialUrl
+          });
+        }
+
+        return {
+          items: dynItems,
+          dynamicDestinations: dynDests,
+          status: 'live',
+          liveCount: stopApproaches.length
+        };
+      }
+
+      // 既存停留所（野方駅等）：指定された系統ルートごとに照合
       var items = [];
       routes.forEach(function (route) {
         var matchCode = (route.kantoMatch && route.kantoMatch.route) || route.routeCode;
-        var matched = activeTrips.filter(function (t) {
-          return t.routeId.indexOf(matchCode) !== -1 || t.tripId.indexOf(matchCode) !== -1;
+        var destWords = (route.kantoMatch && route.kantoMatch.dest) || [route.destinationName];
+
+        var matched = stopApproaches.filter(function (a) {
+          var codeText = (a.routeCode + ' ' + a.routeLong + ' ' + a.tripId);
+          var destText = (a.headsign + ' ' + a.routeLong);
+          var codeOk = codeText.indexOf(matchCode) !== -1;
+          var destOk = destWords.length === 0 || destWords.some(function (w) { return destText.indexOf(w) !== -1; });
+          return codeOk && destOk;
         });
 
         if (matched.length > 0) {
-          matched.sort(function (a, b) { return (a.nextTime || 9e12) - (b.nextTime || 9e12); });
-          var top = matched[0];
-          var diffMin = top.nextTime ? Math.max(0, Math.round((top.nextTime - nowSec) / 60)) : null;
-          var delayNote = top.delayMin > 0 ? '（約' + top.delayMin + '分遅れ）' : '（ほぼ定刻）';
-          items.push({
-            operatorId: 'kanto',
-            routeCode: route.routeCode,
-            destinationName: route.destinationName,
-            via: route.via,
-            poleNumber: route.poleNumber,
-            mode: 'live',
-            modeLabel: 'LIVE GTFS-RT',
-            stopsAway: diffMin !== null ? Math.max(1, Math.round(diffMin / 2)) : null,
-            isArriving: diffMin !== null && diffMin <= 3,
-            estMinutes: diffMin,
-            busNumber: top.vehicleId,
-            locationText: '関東バスGTFS-RT取得済・' + matched.length + '便運行中 ' + delayNote,
-            updatedAt: tuFeed.header && tuFeed.header.timestamp ? new Date(tuFeed.header.timestamp * 1000).toISOString() : '',
-            officialUrl: global.BusRoutesData.OPERATORS.kanto.officialUrl
+          matched.slice(0, 2).forEach(function (top, idx) {
+            var delayNote = top.delayMin > 1 ? ('約' + top.delayMin + '分遅れ') : 'ほぼ定刻';
+            var arrStr = top.targetTime ? (formatUnixHHMM(top.targetTime) + '頃着') : '';
+            var locParts = [];
+            if (top.curStopName) locParts.push('現在「' + top.curStopName + '」付近');
+            if (arrStr) locParts.push(arrStr);
+            locParts.push(delayNote);
+
+            items.push({
+              operatorId: 'kanto',
+              routeCode: route.routeCode,
+              destinationName: top.headsign || route.destinationName,
+              via: route.via,
+              poleNumber: top.polePlatform ? (top.polePlatform + '番') : route.poleNumber,
+              mode: 'live',
+              modeLabel: 'LIVE GTFS-RT',
+              stopsAway: top.stopsAway,
+              isArriving: (top.diffMin !== null && top.diffMin <= 3) || (top.stopsAway !== null && top.stopsAway <= 1),
+              estMinutes: top.diffMin,
+              busNumber: top.vehicleId,
+              isSecondBus: idx > 0,
+              locationText: locParts.join(' / '),
+              officialUrl: global.BusRoutesData.OPERATORS.kanto.officialUrl
+            });
           });
         } else {
           items.push({
@@ -766,13 +1229,13 @@
             mode: 'live',
             modeLabel: 'LIVE GTFS-RT',
             noActiveBus: true,
-            locationText: 'GTFS-RT接続済（全' + (vpFeed.entity.length || activeTrips.length) + '便中、該当系統の接近便なし）',
+            locationText: '現在接近中の該当便なし（関東バスGTFS-RT 全' + (tuFeed.entity || []).length + '便照会済）',
             officialUrl: global.BusRoutesData.OPERATORS.kanto.officialUrl
           });
         }
       });
 
-      return { items: items, status: 'live', liveCount: activeTrips.length };
+      return { items: items, status: 'live', liveCount: stopApproaches.length };
     });
   }
 
@@ -916,11 +1379,12 @@
       });
   }
 
-  function analyzeOdakyuLiveBuses(rawList, direction, route, now) {
+  function analyzeOdakyuLiveBuses(rawList, direction, route, now, targetStopName) {
+    var stopLabel = targetStopName || '東名大和';
     var stops = direction === 'up' ? ODAKYU_STOPS_UP : ODAKYU_STOPS_DOWN;
     var targetIdx = -1;
     for (var s = 0; s < stops.length; s++) {
-      if (stops[s].name === '東名大和') {
+      if (stops[s].name === stopLabel) {
         targetIdx = s;
         break;
       }
@@ -1000,7 +1464,7 @@
       if (isWaitingAtOrigin) {
         locText = (b.busstop_name || fromStopName) + ' ' + b.time + '発（発車待機中・残り約' + roadRemainKm.toFixed(1) + 'km）';
       } else if (stopsAway === 0) {
-        locText = '東名大和付近に接近・停車中（' + (b.time || '') + ' ' + (b.busstop_name || '') + '発）';
+        locText = stopLabel + '付近に接近・停車中（' + (b.time || '') + ' ' + (b.busstop_name || '') + '発）';
       } else {
         var spdLabel = speed >= 5 ? ('・約' + Math.round(speed) + 'km/h') : '・停車/低速';
         locText = '「' + fromStopName + '」→「' + toStopName + '」走行中（残り約' + roadRemainKm.toFixed(1) + 'km' + spdLabel + '）';
@@ -1101,8 +1565,9 @@
 
       // 小田急ハイウェイバスかつ中継API実データが取れた場合
       if (route.operator === 'highway_odakyu' && route.odakyuDirection && odakyuLiveData) {
+        var targetName = stopObj.odakyuStopName || stopObj.name || '東名大和';
         var rawDirList = route.odakyuDirection === 'up' ? odakyuLiveData.up : odakyuLiveData.down;
-        var liveCandidates = analyzeOdakyuLiveBuses(rawDirList, route.odakyuDirection, route, now);
+        var liveCandidates = analyzeOdakyuLiveBuses(rawDirList, route.odakyuDirection, route, now, targetName);
 
         if (liveCandidates.length > 0) {
           liveCandidates.slice(0, 3).forEach(function (v, idx) {
@@ -1147,8 +1612,8 @@
           isArriving: false,
           estMinutes: nextOdakyu ? nextOdakyu.diffMin : null,
           locationText: nextOdakyu
-            ? '現在、東名大和へ接近中の小田急高速バスはありません（次の目安 ' + nextOdakyu.time + ' 発）'
-            : '現在、東名大和へ接近中の小田急高速バスはありません',
+            ? '現在、' + targetName + 'へ接近中の小田急高速バスはありません（次の目安 ' + nextOdakyu.time + ' 発）'
+            : '現在、' + targetName + 'へ接近中の小田急高速バスはありません',
           timetable: upcoming.slice(0, 4),
           calendarLabel: '代表発車目安（webbus.jp 照会済）',
           officialUrl: route.liveLink || global.BusRoutesData.OPERATORS[route.operator].officialUrl
@@ -1200,17 +1665,75 @@
     var now = new Date();
     var token = getSavedToken();
 
+    // ユーザーが任意追加した都営バス停
+    if (stopObj.type === 'custom_toei') {
+      return fetchDynamicToeiStop(stopObj, destId, now);
+    }
+
+    // ユーザーが任意追加した関東バス停
+    if (stopObj.type === 'custom_kanto') {
+      if (!token) {
+        return Promise.resolve({
+          stop: stopObj,
+          destId: destId,
+          fetchedAt: now,
+          items: [{
+            operatorId: 'kanto',
+            routeCode: '関東バス',
+            destinationName: stopObj.name,
+            via: 'ODPTトークンを設定するとリアルタイム接近情報を表示します',
+            mode: 'demo',
+            modeLabel: 'トークン未設定',
+            noActiveBus: true,
+            locationText: '右上の歯車アイコン（設定）からODPTアクセストークンを保存してください',
+            officialUrl: global.BusRoutesData.OPERATORS.kanto.officialUrl
+          }],
+          hasToeiLive: false,
+          hasPrivateLive: false,
+          usingDemo: true
+        });
+      }
+      return fetchKantoGtfsRt([], stopObj, token, now, true, destId).then(function (res) {
+        return {
+          stop: stopObj,
+          destId: destId,
+          fetchedAt: now,
+          items: res.items,
+          dynamicDestinations: res.dynamicDestinations || [],
+          hasToeiLive: false,
+          hasPrivateLive: true,
+          usingDemo: false
+        };
+      }).catch(function (err) {
+        var errRes = handlePrivateError('kanto', [{
+          operator: 'kanto',
+          routeCode: '関東バス',
+          destinationName: stopObj.name,
+          via: 'ODPT API'
+        }], err, now);
+        return {
+          stop: stopObj,
+          destId: destId,
+          fetchedAt: now,
+          items: errRes.items,
+          hasToeiLive: false,
+          hasPrivateLive: false,
+          usingDemo: false
+        };
+      });
+    }
+
     // 対象ルートを収集
     var selectedRoutes = [];
-    stopObj.destinations.forEach(function (d) {
+    (stopObj.destinations || []).forEach(function (d) {
       if (destId === 'all' || d.id === destId) {
-        d.routes.forEach(function (r) {
+        (d.routes || []).forEach(function (r) {
           selectedRoutes.push(r);
         });
       }
     });
 
-    if (stopObj.type === 'highway') {
+    if (stopObj.type === 'highway' || stopObj.type === 'custom_odakyu') {
       var hasOdakyu = selectedRoutes.some(function (r) { return r.operator === 'highway_odakyu'; });
       var odakyuTask = hasOdakyu ? fetchOdakyuProxy() : Promise.resolve(null);
       return odakyuTask.then(function (odakyuLiveData) {
@@ -1306,19 +1829,26 @@
     return fetchJson(opUrl)
       .then(function (ops) {
         var count = Array.isArray(ops) ? ops.length : 0;
-        return fetchArrayBuffer(kantoGtfsUrl)
-          .then(function (buf) {
-            var feed = global.GtfsRtDecoder.decodeFeedMessage(buf);
+        return Promise.all([
+          fetchArrayBuffer(kantoGtfsUrl).then(function (buf) {
+            return global.GtfsRtDecoder.decodeFeedMessage(buf);
+          }),
+          ensureKantoGtfsLoaded(trimmed).catch(function () { return null; })
+        ])
+          .then(function (res) {
+            var feed = res[0];
+            var gtfs = res[1];
             var entCount = feed && feed.entity ? feed.entity.length : 0;
+            var stopCount = gtfs && gtfs.uniqueStopNames ? gtfs.uniqueStopNames.length : 0;
             return {
               ok: true,
-              message: '接続成功！ODPT API認証OK（事業者 ' + count + ' 件 / 関東バスGTFS-RT ' + entCount + ' 便取得）'
+              message: '接続成功！ODPT認証OK（関東バスGTFS-RT ' + entCount + ' 便' + (stopCount ? ' / 全' + stopCount + '停留所読込OK' : '') + '）'
             };
           })
           .catch(function () {
             return {
               ok: true,
-              message: 'ODPT API認証OK（事業者 ' + count + ' 件取得）。関東バス等のJSON/RTエンドポイントで実データ取得を試行します。'
+              message: 'ODPT API認証OK（事業者 ' + count + ' 件取得）。関東バス等のデータ取得を試行します。'
             };
           });
       })
@@ -1339,6 +1869,9 @@
     getMyHighwayTrips: getMyHighwayTrips,
     saveMyHighwayTrips: saveMyHighwayTrips,
     fetchApproaches: fetchApproaches,
+    searchToeiStops: searchToeiStops,
+    searchKantoStops: searchKantoStops,
+    searchOdakyuStops: searchOdakyuStops,
     testOdptToken: testOdptToken,
     testOdakyuProxyUrl: testOdakyuProxyUrl
   };

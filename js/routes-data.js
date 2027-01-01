@@ -722,15 +722,80 @@
     { stopId: 'tomei_yamato', destId: 'tokyo_shinjuku_up', label: '東名大和 → 東京・新宿' }
   ];
 
+  // 小田急ハイウェイバス（箱根線・東名高速）で任意追加できる主要停留所一覧
+  var ODAKYU_HIGHWAY_STOPS = [
+    { name: 'バスタ新宿', area: '東京都渋谷区（上り終点・下り始発）' },
+    { name: '池尻大橋', area: '東京都世田谷区（首都高3号線）' },
+    { name: '東名向ヶ丘', area: '神奈川県川崎市宮前区' },
+    { name: '東名江田', area: '神奈川県横浜市青葉区' },
+    { name: '東名大和', area: '神奈川県大和市' },
+    { name: '東名綾瀬', area: '神奈川県綾瀬市' },
+    { name: '東名厚木', area: '神奈川県厚木市' },
+    { name: '東名伊勢原', area: '神奈川県伊勢原市' },
+    { name: '東名秦野', area: '神奈川県秦野市' },
+    { name: '東名大井', area: '神奈川県足柄上郡大井町' },
+    { name: '東名松田', area: '神奈川県足柄上郡松田町' },
+    { name: '東名山北', area: '神奈川県足柄上郡山北町' },
+    { name: '東名小山', area: '静岡県駿東郡小山町' },
+    { name: '東名足柄', area: '静岡県御殿場市' },
+    { name: '東名御殿場', area: '静岡県御殿場市' },
+    { name: '御殿場駅', area: '静岡県御殿場市' },
+    { name: '箱根桃源台', area: '神奈川県足柄下郡箱根町' }
+  ];
+
+  var STORAGE_CUSTOM_STOPS_KEY = 'bus_approach_custom_stops_v1';
+
+  function loadCustomStops() {
+    try {
+      var raw = localStorage.getItem(STORAGE_CUSTOM_STOPS_KEY);
+      var parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveCustomStops(list) {
+    try {
+      localStorage.setItem(STORAGE_CUSTOM_STOPS_KEY, JSON.stringify(list || []));
+    } catch (e) {}
+  }
+
+  function getAllStops() {
+    return STOPS.concat(loadCustomStops());
+  }
+
+  function addCustomStop(stopObj) {
+    var list = loadCustomStops();
+    var exists = list.some(function (s) { return s.id === stopObj.id; }) ||
+      STOPS.some(function (s) { return s.id === stopObj.id; });
+    if (!exists) {
+      list.push(stopObj);
+      saveCustomStops(list);
+    }
+    return stopObj;
+  }
+
+  function removeCustomStop(stopId) {
+    var list = loadCustomStops().filter(function (s) { return s.id !== stopId; });
+    saveCustomStops(list);
+  }
+
   global.BusRoutesData = {
     OPERATORS: OPERATORS,
     STOPS: STOPS,
+    ODAKYU_HIGHWAY_STOPS: ODAKYU_HIGHWAY_STOPS,
     DEFAULT_FAVORITES: DEFAULT_FAVORITES,
+    getAllStops: getAllStops,
+    loadCustomStops: loadCustomStops,
+    addCustomStop: addCustomStop,
+    removeCustomStop: removeCustomStop,
     getStopById: function (id) {
-      for (var i = 0; i < STOPS.length; i++) {
-        if (STOPS[i].id === id) return STOPS[i];
+      var all = getAllStops();
+      for (var i = 0; i < all.length; i++) {
+        if (all[i].id === id) return all[i];
       }
-      return STOPS[0];
+      return all[0];
     }
   };
 })(window);

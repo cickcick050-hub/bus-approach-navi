@@ -65,8 +65,9 @@
         <div class="selector-block">
           <div class="selector-label-row">
             <span class="selector-label">1. バス停</span>
-            <span id="stopAreaText" class="selector-sub"></span>
+            <button id="openAddStopBtn" class="add-stop-btn" type="button">＋ 停留所を追加</button>
           </div>
+          <div id="stopAreaText" class="selector-sub"></div>
           <div id="stopTabs" class="stop-grid" role="tablist"></div>
         </div>
 
@@ -206,11 +207,34 @@
     </div>
   </div>
 
+  <!-- 停留所を追加モーダル -->
+  <div id="addStopModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="addStopModalTitle">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="addStopModalTitle">停留所を検索して追加</h2>
+        <button id="closeAddStopBtn" class="modal-close-btn" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="op-search-tabs" role="tablist">
+          <button type="button" class="op-tab active" data-search-op="toei">都営バス</button>
+          <button type="button" class="op-tab" data-search-op="kanto">関東バス</button>
+          <button type="button" class="op-tab" data-search-op="odakyu">小田急高速</button>
+        </div>
+        <div class="search-input-wrap">
+          <input id="stopSearchInput" type="search" autocomplete="off" placeholder="停留所名・かなで検索（例：高円寺、新宿、中野）">
+        </div>
+        <div id="stopSearchHint" class="search-hint">都営バスの全停留所（トークン不要）から検索できます。</div>
+        <div id="stopSearchResults" class="search-results-list"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- トースト通知 -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <script defer src="js/routes-data.js"></script>
   <script defer src="js/gtfs-rt-decoder.js"></script>
+  <script defer src="js/gtfs-zip-loader.js"></script>
   <script defer src="js/api-client.js"></script>
   <script defer src="js/app.js"></script>
 </body>
