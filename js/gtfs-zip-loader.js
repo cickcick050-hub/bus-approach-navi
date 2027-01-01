@@ -1,7 +1,8 @@
 /**
  * 依存ライブラリ不要の軽量 ZIP 解凍 & GTFS CSV パーサー
  * ブラウザ標準の DecompressionStream('deflate-raw') を使用して、
- * ODPT の GTFS ZIP (例: KantoBus/AllLines.zip) から stops.txt / routes.txt / trips.txt を抽出します。
+ * ODPT の GTFS ZIP (例: KantoBus/AllLines.zip) から
+ * stops.txt / routes.txt / trips.txt / stop_times.txt / calendar.txt / calendar_dates.txt を抽出・照合します。
  */
 (function (global) {
   'use strict';
@@ -76,7 +77,6 @@
 
       if (!wanted[baseName]) continue;
 
-      // Local File Header からデータ先頭位置を計算
       if (localHeaderOffset + 30 > bytes.length || readUint32LE(view, localHeaderOffset) !== 0x04034b50) {
         continue;
       }
@@ -101,30 +101,6 @@
       results.forEach(function (r) { map[r.name] = r.text; });
       return map;
     });
-  }
-
-  /**
-   * 高速・軽量な CSV パーサー（ダブルクォート対応）
-   */
-  function parseCsv(text, onRow) {
-    if (!text) return;
-    // BOM 除去
-    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-
-    var lines = text.split(/\r?\n/);
-    if (lines.length < 2) return;
-
-    var headers = parseCsvLine(lines[0]);
-    for (var i = 1; i < lines.length; i++) {
-      var line = lines[i];
-      if (!line) continue;
-      var cols = parseCsvLine(line);
-      var row = {};
-      for (var c = 0; c < headers.length; c++) {
-        row[headers[c]] = cols[c] !== undefined ? cols[c] : '';
-      }
-      onRow(row);
-    }
   }
 
   function parseCsvLine(line) {
@@ -162,19 +138,166 @@
     return out;
   }
 
+  function parseCsv(text, onRow) {
+    if (!text) return;
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+
+    var lines = text.split(/\r?\n/);
+    if (lines.length < 2) return;
+
+    var headers = parseCsvLine(lines[0]).map(function (h) { return h.trim(); });
+    for (var i = 1; i < lines.length; i++) {
+      var line = lines[i];
+      if (!line) continue;
+      var cols = parseCsvLine(line);
+      var row = {};
+      for (var c = 0; c < headers.length; c++) {
+        row[headers[c]] = cols[c] !== undefined ? cols[c] : '';
+      }
+      onRow(row);
+    }
+  }
+
+  /**
+   * 本日有効な service_id 集合を calendar.txt / calendar_dates.txt から判定する
+   */
+  function getActiveServiceIds(gtfs, now) {
+    var y = now.getFullYear();
+    var m = ('0' + (now.getMonth() + 1)).slice(-2);
+    var d = ('0' + now.getDate()).slice(-2);
+    var yyyymmdd = '' + y + m + d;
+    var dayKeys = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+    var todayKey = dayKeys[now.getDay()];
+
+    var active = {};
+    (gtfs.calendars || []).forEach(function (cal) {
+      if (cal.startDate && yyyymmdd < cal.startDate) return;
+      if (cal.endDate && yyyymmdd > cal.endDate) return;
+      if (cal[todayKey] === '1') {
+        active[cal.serviceId] = true;
+      }
+    });
+
+    (gtfs.calendarDates || []).forEach(function (cd) {
+      if (cd.date !== yyyymmdd) return;
+      if (cd.exceptionType === '1') {
+        active[cd.serviceId] = true;
+      } else if (cd.exceptionType === '2') {
+        delete active[cd.serviceId];
+      }
+    });
+
+    return active;
+  }
+
+  /**
+   * stop_times.txt を高速スキャンし、指定した stop_id 集合から乗車できる便のマップを返す
+   * 戻り値: { tripId -> { stopId, stopSeq, arrivalTime, departureTime, stopHeadsign } }
+   * 降車専用（pickup_type==='1' または その便の最終 stop_sequence）を厳密に除外します。
+   */
+  function getBoardingTripsForStopIds(gtfs, targetStopIdSet) {
+    var cacheKey = Object.keys(targetStopIdSet).sort().join('|');
+    if (gtfs._boardingCache && gtfs._boardingCache[cacheKey]) {
+      return gtfs._boardingCache[cacheKey];
+    }
+
+    var text = gtfs.stopTimesRaw || '';
+    if (!text) return {};
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+
+    var nl = text.indexOf('\n');
+    if (nl === -1) return {};
+    var headerLine = text.slice(0, nl).replace(/\r$/, '');
+    var headers = parseCsvLine(headerLine).map(function (h) { return h.trim(); });
+
+    var idxTrip = headers.indexOf('trip_id');
+    var idxArr = headers.indexOf('arrival_time');
+    var idxDep = headers.indexOf('departure_time');
+    var idxStop = headers.indexOf('stop_id');
+    var idxSeq = headers.indexOf('stop_sequence');
+    var idxHead = headers.indexOf('stop_headsign');
+    var idxPickup = headers.indexOf('pickup_type');
+
+    if (idxTrip === -1 || idxStop === -1 || idxSeq === -1) return {};
+
+    var maxSeqByTrip = {};
+    var matchedRows = [];
+
+    var start = nl + 1;
+    var len = text.length;
+    while (start < len) {
+      var end = text.indexOf('\n', start);
+      if (end === -1) end = len;
+      var line = text.slice(start, end);
+      if (line.charCodeAt(line.length - 1) === 13) {
+        line = line.slice(0, -1);
+      }
+      start = end + 1;
+      if (!line) continue;
+
+      var cols = parseCsvLine(line);
+      var tripId = (cols[idxTrip] || '').trim();
+      var stopId = (cols[idxStop] || '').trim();
+      var seq = parseInt(cols[idxSeq], 10);
+      if (!tripId || isNaN(seq)) continue;
+
+      if (maxSeqByTrip[tripId] === undefined || seq > maxSeqByTrip[tripId]) {
+        maxSeqByTrip[tripId] = seq;
+      }
+
+      if (targetStopIdSet[stopId]) {
+        var pickup = idxPickup !== -1 ? (cols[idxPickup] || '').trim() : '0';
+        if (pickup === '1') continue; // 降車専用は除外
+        matchedRows.push({
+          tripId: tripId,
+          stopId: stopId,
+          stopSeq: seq,
+          arrivalTime: idxArr !== -1 ? (cols[idxArr] || '').trim() : '',
+          departureTime: idxDep !== -1 ? (cols[idxDep] || '').trim() : '',
+          stopHeadsign: idxHead !== -1 ? (cols[idxHead] || '').trim() : ''
+        });
+      }
+    }
+
+    var result = {};
+    for (var i = 0; i < matchedRows.length; i++) {
+      var r = matchedRows[i];
+      // その便の最終停留所（終点＝降車専用）を除外
+      if (maxSeqByTrip[r.tripId] !== undefined && r.stopSeq >= maxSeqByTrip[r.tripId]) {
+        continue;
+      }
+      // 同一便で複数回通る場合は早い方（最初に乗れる方）を採用
+      if (!result[r.tripId] || r.stopSeq < result[r.tripId].stopSeq) {
+        result[r.tripId] = r;
+      }
+    }
+
+    if (!gtfs._boardingCache) gtfs._boardingCache = {};
+    gtfs._boardingCache[cacheKey] = result;
+    return result;
+  }
+
   /**
    * GTFS ZIP の ArrayBuffer から高速参照用の辞書オブジェクトを構築する
    */
   function parseGtfsZip(arrayBuffer) {
-    return extractZipFiles(arrayBuffer, ['stops.txt', 'routes.txt', 'trips.txt']).then(function (files) {
+    return extractZipFiles(arrayBuffer, [
+      'stops.txt',
+      'routes.txt',
+      'trips.txt',
+      'stop_times.txt',
+      'calendar.txt',
+      'calendar_dates.txt'
+    ]).then(function (files) {
       var stopsById = {};
-      var stopsByName = {}; // stop_name -> [stop_id, ...]
-      var uniqueStopNames = []; // 検索候補一覧 [{ name, lat, lng, poleCount }]
+      var stopsByName = {};
+      var uniqueStopNames = [];
 
       parseCsv(files['stops.txt'] || '', function (r) {
         var id = (r.stop_id || '').trim();
         var name = (r.stop_name || '').trim();
         if (!id || !name) return;
+        // location_type === '1' は親駅グループ（実際の標柱ではない）なので stop_id 登録しつつ検索対象に
         var lat = parseFloat(r.stop_lat);
         var lng = parseFloat(r.stop_lon);
         stopsById[id] = {
@@ -183,7 +306,8 @@
           lat: isNaN(lat) ? null : lat,
           lng: isNaN(lng) ? null : lng,
           platform: (r.platform_code || '').trim(),
-          desc: (r.stop_desc || '').trim()
+          desc: (r.stop_desc || '').trim(),
+          locationType: (r.location_type || '').trim()
         };
         if (!stopsByName[name]) {
           stopsByName[name] = [];
@@ -216,9 +340,37 @@
         tripsById[id] = {
           id: id,
           routeId: (r.route_id || '').trim(),
+          serviceId: (r.service_id || '').trim(),
           headsign: (r.trip_headsign || '').trim(),
           directionId: (r.direction_id || '').trim()
         };
+      });
+
+      var calendars = [];
+      parseCsv(files['calendar.txt'] || '', function (r) {
+        if (!r.service_id) return;
+        calendars.push({
+          serviceId: r.service_id.trim(),
+          monday: (r.monday || '').trim(),
+          tuesday: (r.tuesday || '').trim(),
+          wednesday: (r.wednesday || '').trim(),
+          thursday: (r.thursday || '').trim(),
+          friday: (r.friday || '').trim(),
+          saturday: (r.saturday || '').trim(),
+          sunday: (r.sunday || '').trim(),
+          startDate: (r.start_date || '').trim(),
+          endDate: (r.end_date || '').trim()
+        });
+      });
+
+      var calendarDates = [];
+      parseCsv(files['calendar_dates.txt'] || '', function (r) {
+        if (!r.service_id) return;
+        calendarDates.push({
+          serviceId: r.service_id.trim(),
+          date: (r.date || '').trim(),
+          exceptionType: (r.exception_type || '').trim()
+        });
       });
 
       return {
@@ -227,6 +379,10 @@
         uniqueStopNames: uniqueStopNames,
         routesById: routesById,
         tripsById: tripsById,
+        calendars: calendars,
+        calendarDates: calendarDates,
+        stopTimesRaw: files['stop_times.txt'] || '',
+        _boardingCache: {},
         loadedAt: Date.now()
       };
     });
@@ -234,6 +390,8 @@
 
   global.GtfsZipLoader = {
     extractZipFiles: extractZipFiles,
-    parseGtfsZip: parseGtfsZip
+    parseGtfsZip: parseGtfsZip,
+    getActiveServiceIds: getActiveServiceIds,
+    getBoardingTripsForStopIds: getBoardingTripsForStopIds
   };
 })(window);
