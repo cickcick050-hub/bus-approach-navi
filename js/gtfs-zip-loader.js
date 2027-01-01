@@ -221,6 +221,8 @@
     if (idxTrip === -1 || idxStop === -1 || idxSeq === -1) return {};
 
     var maxSeqByTrip = {};
+    var minSeqByTrip = {};
+    var firstDepByTrip = {};
     var matchedRows = [];
 
     var start = nl + 1;
@@ -244,6 +246,11 @@
       if (maxSeqByTrip[tripId] === undefined || seq > maxSeqByTrip[tripId]) {
         maxSeqByTrip[tripId] = seq;
       }
+      if (minSeqByTrip[tripId] === undefined || seq < minSeqByTrip[tripId]) {
+        minSeqByTrip[tripId] = seq;
+        var fDep = idxDep !== -1 ? (cols[idxDep] || '').trim() : (idxArr !== -1 ? (cols[idxArr] || '').trim() : '');
+        firstDepByTrip[tripId] = fDep;
+      }
 
       if (targetStopIdSet[stopId]) {
         var pickup = idxPickup !== -1 ? (cols[idxPickup] || '').trim() : '0';
@@ -266,6 +273,7 @@
       if (maxSeqByTrip[r.tripId] !== undefined && r.stopSeq >= maxSeqByTrip[r.tripId]) {
         continue;
       }
+      r.firstDepTime = firstDepByTrip[r.tripId] || '';
       // 同一便で複数回通る場合は早い方（最初に乗れる方）を採用
       if (!result[r.tripId] || r.stopSeq < result[r.tripId].stopSeq) {
         result[r.tripId] = r;

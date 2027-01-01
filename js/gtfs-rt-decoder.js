@@ -14,35 +14,43 @@
   }
 
   function readVarint(r) {
-    var result = 0;
+    var lo = 0;
+    var hi = 0;
+    var shift = 0;
+    while (r.pos < r.len) {
+      var b = r.buf[r.pos++];
+      if (shift < 28) {
+        lo |= (b & 0x7f) << shift;
+      } else if (shift === 28) {
+        lo |= (b & 0x0f) << 28;
+        hi |= (b & 0x70) >> 4;
+      } else if (shift < 64) {
+        hi |= (b & 0x7f) << (shift - 32);
+      }
+      if ((b & 0x80) === 0) {
+        return (hi >>> 0) * 4294967296 + (lo >>> 0);
+      }
+      shift += 7;
+      if (shift > 70) break;
+    }
+    return (hi >>> 0) * 4294967296 + (lo >>> 0);
+  }
+
+  function readSignedVarint(r) {
+    var lo = 0;
     var shift = 0;
     while (r.pos < r.len) {
       var b = r.buf[r.pos++];
       if (shift < 32) {
-        result += (b & 0x7f) * Math.pow(2, shift);
-      } else {
-        result += (b & 0x7f) * Math.pow(2, shift);
+        lo |= (b & 0x7f) << shift;
       }
       if ((b & 0x80) === 0) {
-        return result;
+        return lo | 0; // 32bit 符号付き整数として厳密復元（64bit負数varintにも対応）
       }
       shift += 7;
-      if (shift > 63) break;
+      if (shift > 70) break;
     }
-    return result;
-  }
-
-  function readSignedVarint(r) {
-    var v = readVarint(r);
-    // 64bit負数（2の補数）の簡易処理
-    if (v > 0x7fffffffffffffff) {
-      return v - 0x10000000000000000;
-    }
-    // 32bit符号付きとして一般的な範囲
-    if (v > 2147483647 && v <= 4294967295) {
-      return v - 4294967296;
-    }
-    return v;
+    return lo | 0;
   }
 
   function readFixed32Float(r) {

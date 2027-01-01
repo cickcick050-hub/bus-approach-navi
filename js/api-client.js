@@ -1429,16 +1429,52 @@
       var activeServiceIds = global.GtfsZipLoader.getActiveServiceIds(gtfs, now);
       var hasActiveServices = Object.keys(activeServiceIds).length > 0;
 
-      // VehiclePosition を tripId で索引化
+      // routeId + 始発発車時刻(HH:MM) の副索引を構築（tripId表記揺れ時のフォールバック照合用）
+      var boardingByRouteStart = {};
+      Object.keys(boardingTrips).forEach(function (tid) {
+        var b = boardingTrips[tid];
+        var tMeta = gtfs.tripsById[tid];
+        if (!tMeta || !tMeta.routeId || !b.firstDepTime) return;
+        var key = tMeta.routeId + '|' + b.firstDepTime.slice(0, 5);
+        if (!boardingByRouteStart[key]) boardingByRouteStart[key] = [];
+        boardingByRouteStart[key].push(b);
+      });
+
+      function findBoardForTrip(tripDesc) {
+        if (!tripDesc) return null;
+        if (tripDesc.tripId && boardingTrips[tripDesc.tripId]) {
+          return boardingTrips[tripDesc.tripId];
+        }
+        if (tripDesc.routeId && tripDesc.startTime) {
+          var key = tripDesc.routeId + '|' + tripDesc.startTime.slice(0, 5);
+          var cands = boardingByRouteStart[key];
+          if (cands && cands.length > 0) {
+            if (hasActiveServices) {
+              for (var i = 0; i < cands.length; i++) {
+                var tm = gtfs.tripsById[cands[i].tripId];
+                if (tm && activeServiceIds[tm.serviceId]) return cands[i];
+              }
+            }
+            return cands[0];
+          }
+        }
+        return null;
+      }
+
+      // VehiclePosition を tripId および routeId|startTime で索引化
       var vehicleByTrip = {};
+      var vehicleByRouteStart = {};
       (vpFeed.entity || []).forEach(function (ent) {
         if (!ent.vehicle) return;
         var vp = ent.vehicle;
         var tid = (vp.trip && vp.trip.tripId) || '';
         if (tid) vehicleByTrip[tid] = vp;
+        if (vp.trip && vp.trip.routeId && vp.trip.startTime) {
+          vehicleByRouteStart[vp.trip.routeId + '|' + vp.trip.startTime.slice(0, 5)] = vp;
+        }
       });
 
-      // リアルタイム接近便の抽出（boardingTrips[tripId] にある便以外は100%除外！）
+      // リアルタイム接近便の抽出（1. TripUpdate からの抽出）
       var liveTripIdSeen = {};
       var stopApproaches = [];
 
@@ -1446,21 +1482,37 @@
         if (!ent.tripUpdate) return;
         var tu = ent.tripUpdate;
         var trip = tu.trip || {};
-        var tripId = trip.tripId || '';
-        if (!tripId) return;
-
-        // 厳密フィルタ：この停留所から乗車できる便以外は絶対に表示しない
-        var board = boardingTrips[tripId];
-        if (!board) return;
-
-        var tripMeta = gtfs.tripsById[tripId] || {};
-        var routeId = trip.routeId || tripMeta.routeId || '';
-        var routeMeta = gtfs.routesById[routeId] || {};
-
         var updates = tu.stopTimeUpdate || [];
+
+        // 照合①②：boardingTrips（tripId一致 または routeId+startTime一致）
+        var board = findBoardForTrip(trip);
         var matchedStu = null;
         var prevStu = null;
         var currentNextStu = null;
+
+        // 照合③：tripIdが静的GTFSと一致しない場合でも、stopTimeUpdate内に直接対象stop_idが含まれ（終点以外）れば採用
+        if (!board && updates.length > 1) {
+          for (var uIdx = 0; uIdx < updates.length - 1; uIdx++) {
+            if (updates[uIdx].stopId && targetStopIdSet[updates[uIdx].stopId]) {
+              board = {
+                tripId: trip.tripId || ('rt_' + ent.id),
+                stopId: updates[uIdx].stopId,
+                stopSeq: updates[uIdx].stopSequence || (uIdx + 1),
+                arrivalTime: '',
+                departureTime: '',
+                stopHeadsign: ''
+              };
+              break;
+            }
+          }
+        }
+
+        if (!board) return;
+
+        var resolvedTripId = board.tripId || trip.tripId || '';
+        var tripMeta = gtfs.tripsById[resolvedTripId] || gtfs.tripsById[trip.tripId] || {};
+        var routeId = trip.routeId || tripMeta.routeId || '';
+        var routeMeta = gtfs.routesById[routeId] || {};
 
         for (var i = 0; i < updates.length; i++) {
           var stu = updates[i];
@@ -1468,16 +1520,16 @@
           if (!currentNextStu && evTime >= nowSec - 60) {
             currentNextStu = { stu: stu, idx: i };
           }
-          if ((stu.stopId && stu.stopId === board.stopId) || (stu.stopSequence && stu.stopSequence === board.stopSeq)) {
+          if ((stu.stopId && (stu.stopId === board.stopId || targetStopIdSet[stu.stopId])) ||
+              (stu.stopSequence && board.stopSeq && stu.stopSequence === board.stopSeq)) {
             matchedStu = { stu: stu, idx: i, time: evTime };
             break;
           }
-          if (stu.stopSequence && stu.stopSequence < board.stopSeq) {
+          if (stu.stopSequence && board.stopSeq && stu.stopSequence < board.stopSeq) {
             prevStu = stu;
           }
         }
 
-        // 遅延秒数と到着予測時刻を厳密に算出
         var delaySec = 0;
         if (matchedStu && matchedStu.stu.arrival && typeof matchedStu.stu.arrival.delay === 'number') {
           delaySec = matchedStu.stu.arrival.delay;
@@ -1490,18 +1542,22 @@
         } else if (typeof tu.delay === 'number') {
           delaySec = tu.delay;
         }
+        // 異常値ガード（±3時間超は無視）
+        if (Math.abs(delaySec) > 10800) delaySec = 0;
 
         var schedSec = parseGtfsTimeToUnixSec(board.departureTime || board.arrivalTime, now);
         var targetTime = (matchedStu && matchedStu.time) ? matchedStu.time : (schedSec ? schedSec + delaySec : 0);
 
-        // すでにこの停留所を通過した便（1分以上過去）や遠すぎる便（2時間超先）を除外
-        if (targetTime && (targetTime < nowSec - 60 || targetTime > nowSec + 7200)) {
+        // すでに通過済み（2分以上過去）や遠すぎる便（2時間超先）を除外
+        if (targetTime && (targetTime < nowSec - 120 || targetTime > nowSec + 7200)) {
           return;
         }
 
-        var vp = vehicleByTrip[tripId] || null;
+        var vp = vehicleByTrip[trip.tripId] || vehicleByTrip[resolvedTripId] ||
+          (trip.routeId && trip.startTime ? vehicleByRouteStart[trip.routeId + '|' + trip.startTime.slice(0, 5)] : null) || null;
+
         var stopsAwayEst = null;
-        if (vp && vp.currentStopSequence && board.stopSeq >= vp.currentStopSequence) {
+        if (vp && vp.currentStopSequence && board.stopSeq && board.stopSeq >= vp.currentStopSequence) {
           stopsAwayEst = board.stopSeq - vp.currentStopSequence;
         } else if (matchedStu && currentNextStu && matchedStu.idx >= currentNextStu.idx) {
           stopsAwayEst = matchedStu.idx - currentNextStu.idx + 1;
@@ -1519,9 +1575,11 @@
         var stopMeta = gtfs.stopsById[board.stopId] || {};
         var vehicleLabel = (tu.vehicle && (tu.vehicle.label || tu.vehicle.id)) || (vp && vp.vehicle && (vp.vehicle.label || vp.vehicle.id)) || '';
 
-        liveTripIdSeen[tripId] = true;
+        liveTripIdSeen[resolvedTripId] = true;
+        if (trip.tripId) liveTripIdSeen[trip.tripId] = true;
+
         stopApproaches.push({
-          tripId: tripId,
+          tripId: resolvedTripId,
           routeCode: routeCode,
           routeLong: routeMeta.longName || '',
           headsign: headsign,
@@ -1530,6 +1588,70 @@
           schedHHMM: (board.departureTime || board.arrivalTime || '').slice(0, 5),
           diffMin: targetTime ? Math.max(0, Math.round((targetTime - nowSec) / 60)) : null,
           delayMin: Math.round(delaySec / 60),
+          stopsAway: stopsAwayEst,
+          curStopName: curStopName,
+          vehicleId: vehicleLabel,
+          isLiveRt: true
+        });
+      });
+
+      // リアルタイム接近便の抽出（2. VehiclePosition 単独の運行中車両もマージ）
+      (vpFeed.entity || []).forEach(function (ent) {
+        if (!ent.vehicle) return;
+        var vp = ent.vehicle;
+        var trip = vp.trip || {};
+        if (trip.tripId && liveTripIdSeen[trip.tripId]) return;
+
+        var board = findBoardForTrip(trip);
+        if (!board) return;
+        if (liveTripIdSeen[board.tripId]) return;
+
+        // 通過済み車両を除外（currentStopSequence > board.stopSeq）
+        if (vp.currentStopSequence && board.stopSeq && vp.currentStopSequence > board.stopSeq) {
+          return;
+        }
+
+        var stopsAwayEst = (vp.currentStopSequence && board.stopSeq)
+          ? Math.max(0, board.stopSeq - vp.currentStopSequence)
+          : null;
+
+        var schedSec = parseGtfsTimeToUnixSec(board.departureTime || board.arrivalTime, now);
+        var estDiffMin = null;
+        if (stopsAwayEst !== null) {
+          estDiffMin = stopsAwayEst === 0 ? 0 : Math.max(1, Math.round(stopsAwayEst * 1.9));
+        } else if (vp.position && vp.position.latitude && vp.position.longitude && gtfs.stopsById[board.stopId]) {
+          var sMeta = gtfs.stopsById[board.stopId];
+          if (sMeta.lat && sMeta.lng) {
+            var km = haversineKm(vp.position.latitude, vp.position.longitude, sMeta.lat, sMeta.lng);
+            estDiffMin = Math.max(1, Math.round((km * 1.25 / 16) * 60));
+          }
+        }
+        if (estDiffMin === null && schedSec && schedSec >= nowSec - 120) {
+          estDiffMin = Math.max(0, Math.round((schedSec - nowSec) / 60));
+        }
+
+        // 遠すぎる便は除外
+        if (estDiffMin !== null && estDiffMin > 90) return;
+
+        var tripMeta = gtfs.tripsById[board.tripId] || {};
+        var routeId = trip.routeId || tripMeta.routeId || '';
+        var routeMeta = gtfs.routesById[routeId] || {};
+        var curStopName = (vp.stopId && gtfs.stopsById[vp.stopId]) ? gtfs.stopsById[vp.stopId].name : '';
+        var stopMeta = gtfs.stopsById[board.stopId] || {};
+        var vehicleLabel = (vp.vehicle && (vp.vehicle.label || vp.vehicle.id)) || '';
+        var delayMin = (schedSec && estDiffMin !== null) ? Math.max(0, Math.round(((nowSec + estDiffMin * 60) - schedSec) / 60)) : 0;
+
+        liveTripIdSeen[board.tripId] = true;
+        stopApproaches.push({
+          tripId: board.tripId,
+          routeCode: routeMeta.shortName || routeMeta.longName || '関東バス',
+          routeLong: routeMeta.longName || '',
+          headsign: cleanDestinationName(board.stopHeadsign || tripMeta.headsign || routeMeta.longName),
+          polePlatform: stopMeta.platform || '',
+          targetTime: estDiffMin !== null ? (nowSec + estDiffMin * 60) : schedSec,
+          schedHHMM: (board.departureTime || board.arrivalTime || '').slice(0, 5),
+          diffMin: estDiffMin,
+          delayMin: delayMin,
           stopsAway: stopsAwayEst,
           curStopName: curStopName,
           vehicleId: vehicleLabel,
@@ -2359,25 +2481,58 @@
     }
     var keyParam = 'acl:consumerKey=' + encodeURIComponent(trimmed);
     var opUrl = PRIVATE_API_BASE + '/odpt:Operator?' + keyParam;
-    var kantoGtfsUrl = PRIVATE_API_BASE + '/gtfs/realtime/odpt_KantoBus_AllLines_trip_update?' + keyParam;
+    var kantoTuUrl = PRIVATE_API_BASE + '/gtfs/realtime/odpt_KantoBus_AllLines_trip_update?' + keyParam;
+    var kantoVpUrl = PRIVATE_API_BASE + '/gtfs/realtime/odpt_KantoBus_AllLines_vehicle?' + keyParam;
 
     return fetchJson(opUrl)
       .then(function (ops) {
         var count = Array.isArray(ops) ? ops.length : 0;
         return Promise.all([
-          fetchArrayBuffer(kantoGtfsUrl).then(function (buf) {
+          fetchArrayBuffer(kantoTuUrl).then(function (buf) {
             return global.GtfsRtDecoder.decodeFeedMessage(buf);
-          }),
+          }).catch(function () { return null; }),
+          fetchArrayBuffer(kantoVpUrl).then(function (buf) {
+            return global.GtfsRtDecoder.decodeFeedMessage(buf);
+          }).catch(function () { return null; }),
           ensureKantoGtfsLoaded(trimmed).catch(function () { return null; })
         ])
           .then(function (res) {
-            var feed = res[0];
-            var gtfs = res[1];
-            var entCount = feed && feed.entity ? feed.entity.length : 0;
+            var tuFeed = res[0];
+            var vpFeed = res[1];
+            var gtfs = res[2];
+            var tuCount = tuFeed && tuFeed.entity ? tuFeed.entity.length : 0;
+            var vpCount = vpFeed && vpFeed.entity ? vpFeed.entity.length : 0;
             var stopCount = gtfs && gtfs.uniqueStopNames ? gtfs.uniqueStopNames.length : 0;
+
+            var matchedTripCnt = 0;
+            var sampleRtTrip = '';
+            if (gtfs && tuFeed && tuFeed.entity) {
+              tuFeed.entity.forEach(function (e) {
+                var tid = e.tripUpdate && e.tripUpdate.trip && e.tripUpdate.trip.tripId;
+                if (tid) {
+                  if (!sampleRtTrip) sampleRtTrip = tid;
+                  if (gtfs.tripsById[tid]) matchedTripCnt++;
+                }
+              });
+            }
+            if (gtfs && vpFeed && vpFeed.entity && matchedTripCnt === 0) {
+              vpFeed.entity.forEach(function (e) {
+                var tid = e.vehicle && e.vehicle.trip && e.vehicle.trip.tripId;
+                if (tid) {
+                  if (!sampleRtTrip) sampleRtTrip = tid;
+                  if (gtfs.tripsById[tid]) matchedTripCnt++;
+                }
+              });
+            }
+
+            var sampleStaticTrip = gtfs ? (Object.keys(gtfs.tripsById)[0] || '') : '';
+            var diag = 'TripUpdate=' + tuCount + '便 / Vehicle=' + vpCount + '台 / 停留所=' + stopCount + '件 / 照合一致=' + matchedTripCnt + '件';
+            if ((tuCount > 0 || vpCount > 0) && matchedTripCnt === 0 && sampleRtTrip) {
+              diag += '（RT例:' + sampleRtTrip + ' / 静的例:' + sampleStaticTrip + '）';
+            }
             return {
               ok: true,
-              message: '接続成功！ODPT認証OK（関東バスGTFS-RT ' + entCount + ' 便' + (stopCount ? ' / 全' + stopCount + '停留所読込OK' : '') + '）'
+              message: '接続成功！ODPT認証OK（' + diag + '）'
             };
           })
           .catch(function () {
