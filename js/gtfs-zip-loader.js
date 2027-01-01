@@ -396,10 +396,139 @@
     });
   }
 
+  /**
+   * 対象停留所から乗車可能な各 route_id ごとの「代表停留所列（方向別）」を構築する。
+   * 年末年始・特別ダイヤ等で trip_id が trips.txt と完全一致しない場合でも、
+   * route_id + stop_id / stop_sequence / GPS座標 から方向と残り停数を厳密判定するために使用します。
+   */
+  function getRoutePatternsForStopIds(gtfs, targetStopIdSet) {
+    var cacheKey = 'rp_' + Object.keys(targetStopIdSet).sort().join('|');
+    if (gtfs._routePatternCache && gtfs._routePatternCache[cacheKey]) {
+      return gtfs._routePatternCache[cacheKey];
+    }
+
+    var boardingTrips = getBoardingTripsForStopIds(gtfs, targetStopIdSet);
+    // routeId + directionId + targetStopId ごとに代表 trip_id を1本選ぶ
+    var repTripByKey = {};
+    var wantedTripIds = {};
+
+    Object.keys(boardingTrips).forEach(function (tid) {
+      var b = boardingTrips[tid];
+      var tMeta = gtfs.tripsById[tid];
+      if (!tMeta || !tMeta.routeId) return;
+      var hs = b.stopHeadsign || tMeta.headsign || '';
+      var key = tMeta.routeId + '|' + (tMeta.directionId || '') + '|' + b.stopId + '|' + hs;
+      if (!repTripByKey[key]) {
+        repTripByKey[key] = {
+          tripId: tid,
+          routeId: tMeta.routeId,
+          directionId: tMeta.directionId || '',
+          headsign: hs,
+          targetStopId: b.stopId,
+          targetSeq: b.stopSeq
+        };
+        wantedTripIds[tid] = true;
+      }
+    });
+
+    // 選ばれた代表 trip_id の全停留所列だけを stop_times.txt から高速抽出
+    var tripStopsMap = {};
+    var text = gtfs.stopTimesRaw || '';
+    if (text && Object.keys(wantedTripIds).length > 0) {
+      if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+      var nl = text.indexOf('\n');
+      if (nl !== -1) {
+        var headers = parseCsvLine(text.slice(0, nl).replace(/\r$/, '')).map(function (h) { return h.trim(); });
+        var idxTrip = headers.indexOf('trip_id');
+        var idxStop = headers.indexOf('stop_id');
+        var idxSeq = headers.indexOf('stop_sequence');
+
+        if (idxTrip !== -1 && idxStop !== -1 && idxSeq !== -1) {
+          var start = nl + 1;
+          var len = text.length;
+          while (start < len) {
+            var end = text.indexOf('\n', start);
+            if (end === -1) end = len;
+            var line = text.slice(start, end);
+            if (line.charCodeAt(line.length - 1) === 13) line = line.slice(0, -1);
+            start = end + 1;
+            if (!line) continue;
+
+            // 先頭高速チェックのため parseCsvLine 前に trip_id を取得
+            var cols = parseCsvLine(line);
+            var tid = (cols[idxTrip] || '').trim();
+            if (!wantedTripIds[tid]) continue;
+            var sid = (cols[idxStop] || '').trim();
+            var seq = parseInt(cols[idxSeq], 10);
+            if (!sid || isNaN(seq)) continue;
+            var sMeta = gtfs.stopsById[sid] || {};
+            if (!tripStopsMap[tid]) tripStopsMap[tid] = [];
+            tripStopsMap[tid].push({
+              seq: seq,
+              stopId: sid,
+              name: sMeta.name || sid,
+              lat: sMeta.lat !== undefined ? sMeta.lat : null,
+              lng: sMeta.lng !== undefined ? sMeta.lng : null
+            });
+          }
+        }
+      }
+    }
+
+    var byRouteId = {};
+    Object.keys(repTripByKey).forEach(function (k) {
+      var rep = repTripByKey[k];
+      var stops = (tripStopsMap[rep.tripId] || []).sort(function (a, b) { return a.seq - b.seq; });
+      if (stops.length < 2) return;
+      var targetIdx = -1;
+      for (var i = 0; i < stops.length - 1; i++) {
+        if (stops[i].stopId === rep.targetStopId && stops[i].seq === rep.targetSeq) {
+          targetIdx = i;
+          break;
+        }
+      }
+      if (targetIdx === -1) {
+        for (var j = 0; j < stops.length - 1; j++) {
+          if (stops[j].stopId === rep.targetStopId) {
+            targetIdx = j;
+            break;
+          }
+        }
+      }
+      if (targetIdx === -1) return;
+
+      var stopIdIndexMap = {};
+      var seqIndexMap = {};
+      stops.forEach(function (st, idx) {
+        if (stopIdIndexMap[st.stopId] === undefined) stopIdIndexMap[st.stopId] = idx;
+        seqIndexMap[st.seq] = idx;
+      });
+
+      var patObj = {
+        routeId: rep.routeId,
+        directionId: rep.directionId,
+        headsign: rep.headsign || (stops[stops.length - 1] ? stops[stops.length - 1].name : ''),
+        targetStopId: rep.targetStopId,
+        targetSeq: rep.targetSeq,
+        targetIdx: targetIdx,
+        stops: stops,
+        stopIdIndexMap: stopIdIndexMap,
+        seqIndexMap: seqIndexMap
+      };
+      if (!byRouteId[rep.routeId]) byRouteId[rep.routeId] = [];
+      byRouteId[rep.routeId].push(patObj);
+    });
+
+    if (!gtfs._routePatternCache) gtfs._routePatternCache = {};
+    gtfs._routePatternCache[cacheKey] = byRouteId;
+    return byRouteId;
+  }
+
   global.GtfsZipLoader = {
     extractZipFiles: extractZipFiles,
     parseGtfsZip: parseGtfsZip,
     getActiveServiceIds: getActiveServiceIds,
-    getBoardingTripsForStopIds: getBoardingTripsForStopIds
+    getBoardingTripsForStopIds: getBoardingTripsForStopIds,
+    getRoutePatternsForStopIds: getRoutePatternsForStopIds
   };
 })(window);
