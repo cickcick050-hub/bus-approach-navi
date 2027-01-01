@@ -2,9 +2,10 @@
  * バス停・系統・行き先マスターデータ
  * 対象：
  *  1. 野方駅北口（都営バス 王78 実データ / 関東バス・国際興業バス ODPTトークン連携＆デモ）
- *  2. 野方駅（南口）（都営バス 王78 実データ / 関東バス ODPTトークン連携＆デモ）
- *  3. 野方駅入口（関東バス・国際興業バス ODPTトークン連携＆デモ）
- *  4. 東名大和（高速バス：上り・下り・羽田空港連絡 / 時刻表目安＋公式バスロケ直リンク）
+ *  2. 野方駅（南口・折返場 / 都営：野方駅南口）（都営バス 王78 実データ / 関東バス 中01・宿05・阿佐谷営業所）
+ *  3. 野方駅入口（環七通り沿い）（関東バス・国際興業バス）
+ *  4. 東名大和（小田急ハイウェイバス LIVE中継 / JR高速・羽田空港連絡）
+ *  + ユーザーが任意追加できるカスタム停留所（都営バス / 関東バス / 神奈中バス / 小田急高速）
  */
 (function (global) {
   'use strict';
@@ -30,7 +31,7 @@
       badgeBg: '#fee2e2',
       badgeText: '#991b1b',
       requiresToken: true,
-      officialUrl: 'https://www.bus-navigation.jp/wgsys/wgp/bus.htm'
+      officialUrl: 'https://kanto-bus.bus-navigation.jp/'
     },
     kokusai: {
       id: 'kokusai',
@@ -42,6 +43,18 @@
       badgeText: '#115e59',
       requiresToken: true,
       officialUrl: 'https://5931bus.com/'
+    },
+    kanachu: {
+      id: 'kanachu',
+      odptOperator: 'odpt.Operator:Kanachu',
+      name: '神奈川中央交通（神奈中バス）',
+      shortName: '神奈中',
+      color: '#ca8a04',
+      badgeBg: '#fef9c3',
+      badgeText: '#854d0e',
+      requiresToken: true,
+      officialUrl: 'https://real.kanachu.jp/',
+      timetableUrl: 'https://www.kanachu.co.jp/dia/'
     },
     highway_jr: {
       id: 'highway_jr',
@@ -76,14 +89,14 @@
   };
 
   /**
-   * バス停マスター
+   * バス停マスター（実際の公式停留所名称・発着系統に準拠）
    */
   var STOPS = [
     {
       id: 'nogata_kita',
       name: '野方駅北口',
       shortName: '野方駅北口',
-      area: '東京都中野区（西武新宿線・環七）',
+      area: '東京都中野区（環七通り・北口側）',
       tag: '都営・関東・国際興業',
       type: 'urban',
       toeiPoleIds: [
@@ -96,16 +109,17 @@
       destinations: [
         {
           id: 'shinjuku_w',
-          label: '新宿駅西口・杉並車庫 方面',
+          label: '新宿駅西口・杉並車庫前 方面（王78）',
           shortLabel: '新宿駅西口',
-          poleNote: '環七内回り（南行）・1番のりば',
+          destKeywords: ['新宿', '杉並車庫'],
+          poleNote: '都営 1番のりば（環七南行）',
           routes: [
             {
               operator: 'toei',
               routeCode: '王78',
               destinationName: '新宿駅西口',
-              via: '高円寺駅入口・東高円寺駅前',
-              poleNumber: '1番',
+              via: '野方駅南口・高円寺駅入口・東高円寺駅前',
+              poleNumber: '都営1番',
               toeiPatterns: [
                 'odpt.BusroutePattern:Toei.Ou78.24101.2',
                 'odpt.BusroutePattern:Toei.Ou78.24102.1'
@@ -117,8 +131,8 @@
               operator: 'toei',
               routeCode: '王78',
               destinationName: '杉並車庫前',
-              via: '高円寺駅入口・新高円寺',
-              poleNumber: '1番',
+              via: '野方駅南口・高円寺駅入口・新高円寺',
+              poleNumber: '都営1番',
               toeiPatterns: ['odpt.BusroutePattern:Toei.Ou78.24103.2'],
               toeiPoleId: 'odpt.BusstopPole:Toei.NogataStationKitaguchi.1201.1',
               targetStopName: '野方駅北口'
@@ -127,16 +141,17 @@
         },
         {
           id: 'oji_yamato',
-          label: '王子駅前・大和町 方面',
+          label: '王子駅前・大和町 方面（王78）',
           shortLabel: '王子駅前',
-          poleNote: '環七外回り（北行）・2番のりば',
+          destKeywords: ['王子', '大和町'],
+          poleNote: '都営 2番のりば（環七北行）',
           routes: [
             {
               operator: 'toei',
               routeCode: '王78',
               destinationName: '王子駅前',
               via: '豊玉中・羽沢・大和町',
-              poleNumber: '2番',
+              poleNumber: '都営2番',
               toeiPatterns: [
                 'odpt.BusroutePattern:Toei.Ou78.24101.1',
                 'odpt.BusroutePattern:Toei.Ou78.24103.1'
@@ -149,7 +164,7 @@
               routeCode: '王78',
               destinationName: '大和町',
               via: '豊玉中・小茂根',
-              poleNumber: '2番',
+              poleNumber: '都営2番',
               toeiPatterns: ['odpt.BusroutePattern:Toei.Ou78.24104.1'],
               toeiPoleId: 'odpt.BusstopPole:Toei.NogataStationKitaguchi.1201.2',
               targetStopName: '野方駅北口'
@@ -157,10 +172,106 @@
           ]
         },
         {
+          id: 'koenji_kita',
+          label: '高円寺駅北口 方面',
+          shortLabel: '高円寺駅',
+          destKeywords: ['高円寺'],
+          poleNote: '関東・国際興業 南行のりば',
+          routes: [
+            {
+              operator: 'kanto',
+              routeCode: '赤31',
+              destinationName: '高円寺駅北口',
+              via: '野方駅入口・野方二丁目',
+              poleNumber: '南行',
+              kantoMatch: { route: '赤31', dest: ['高円寺'] },
+              stopsBefore: ['羽沢', '豊玉北', '豊玉中二丁目', '豊玉中', '中野北郵便局', '野方駅北口'],
+              avgHeadwayMin: 10,
+              demoSeed: 21
+            },
+            {
+              operator: 'kanto',
+              routeCode: '高60',
+              destinationName: '高円寺駅北口',
+              via: '練馬駅発・野方駅入口経由',
+              poleNumber: '南行',
+              kantoMatch: { route: '高60', dest: ['高円寺'] },
+              stopsBefore: ['練馬駅', '豊玉南', '学田公園', '豊玉中', '中野北郵便局', '野方駅北口'],
+              avgHeadwayMin: 12,
+              demoSeed: 22
+            },
+            {
+              operator: 'kanto',
+              routeCode: '高63',
+              destinationName: '高円寺駅北口',
+              via: '豊玉南住宅発・野方駅入口経由',
+              poleNumber: '南行',
+              kantoMatch: { route: '高63', dest: ['高円寺'] },
+              stopsBefore: ['豊玉南住宅', '豊玉中', '中野北郵便局', '野方駅北口'],
+              avgHeadwayMin: 20,
+              demoSeed: 24
+            },
+            {
+              operator: 'kanto',
+              routeCode: '高70',
+              destinationName: '高円寺駅北口',
+              via: '丸山営業所発',
+              poleNumber: '南行',
+              kantoMatch: { route: '高70', dest: ['高円寺'] },
+              stopsBefore: ['丸山営業所', '江古田四丁目', '沼袋駅入口', '中野北郵便局', '野方駅北口'],
+              avgHeadwayMin: 18,
+              demoSeed: 23
+            }
+          ]
+        },
+        {
+          id: 'nerima_maruyama',
+          label: '練馬駅・豊玉南住宅・丸山営業所 方面',
+          shortLabel: '練馬・丸山',
+          destKeywords: ['練馬', '豊玉南', '丸山'],
+          poleNote: '関東 北行のりば',
+          routes: [
+            {
+              operator: 'kanto',
+              routeCode: '高60',
+              destinationName: '練馬駅',
+              via: '中野北郵便局・豊玉中',
+              poleNumber: '北行',
+              kantoMatch: { route: '高60', dest: ['練馬'] },
+              stopsBefore: ['高円寺駅北口', '高円寺中学', '野方二丁目', '野方駅入口', '野方駅北口'],
+              avgHeadwayMin: 12,
+              demoSeed: 31
+            },
+            {
+              operator: 'kanto',
+              routeCode: '高63',
+              destinationName: '豊玉南住宅',
+              via: '中野北郵便局・豊玉中',
+              poleNumber: '北行',
+              kantoMatch: { route: '高63', dest: ['豊玉'] },
+              stopsBefore: ['高円寺駅北口', '高円寺中学', '野方二丁目', '野方駅入口', '野方駅北口'],
+              avgHeadwayMin: 20,
+              demoSeed: 32
+            },
+            {
+              operator: 'kanto',
+              routeCode: '高70',
+              destinationName: '丸山営業所',
+              via: '中野北郵便局・江古田四丁目',
+              poleNumber: '北行',
+              kantoMatch: { route: '高70', dest: ['丸山'] },
+              stopsBefore: ['高円寺駅北口', '高円寺中学', '野方二丁目', '野方駅入口', '野方駅北口'],
+              avgHeadwayMin: 22,
+              demoSeed: 33
+            }
+          ]
+        },
+        {
           id: 'akabane',
           label: '赤羽駅東口 方面（赤31）',
           shortLabel: '赤羽駅東口',
-          poleNote: '環七外回り（北行）',
+          destKeywords: ['赤羽'],
+          poleNote: '関東・国際興業 北行のりば',
           routes: [
             {
               operator: 'kanto',
@@ -187,114 +298,44 @@
           ]
         },
         {
-          id: 'koenji_kita',
-          label: '高円寺駅北口 方面',
-          shortLabel: '高円寺駅',
-          poleNote: '環七内回り（南行）',
+          id: 'nakano_yachinari',
+          label: '中野駅・八成小学校・井草一丁目 方面',
+          shortLabel: '中野・八成小',
+          destKeywords: ['中野', '八成', '井草'],
+          poleNote: '関東 K01・K02',
           routes: [
             {
               operator: 'kanto',
-              routeCode: '赤31',
-              destinationName: '高円寺駅北口',
-              via: '野方駅入口・野方二丁目',
-              poleNumber: '南行',
-              kantoMatch: { route: '赤31', dest: ['高円寺'] },
-              stopsBefore: ['羽沢', '豊玉北', '豊玉中二丁目', '豊玉中', '中野北郵便局', '野方駅北口'],
-              avgHeadwayMin: 10,
-              demoSeed: 21
-            },
-            {
-              operator: 'kanto',
-              routeCode: '高60',
-              destinationName: '高円寺駅北口',
-              via: '練馬駅発・野方駅入口経由',
-              poleNumber: '南行',
-              kantoMatch: { route: '高60', dest: ['高円寺'] },
-              stopsBefore: ['練馬駅', '豊玉南', '学田公園', '豊玉中', '中野北郵便局', '野方駅北口'],
-              avgHeadwayMin: 12,
-              demoSeed: 22
-            },
-            {
-              operator: 'kanto',
-              routeCode: '高70',
-              destinationName: '高円寺駅北口',
-              via: '丸山営業所発',
-              poleNumber: '南行',
-              kantoMatch: { route: '高70', dest: ['高円寺'] },
-              stopsBefore: ['丸山営業所', '江古田四丁目', '沼袋駅入口', '中野北郵便局', '野方駅北口'],
-              avgHeadwayMin: 18,
-              demoSeed: 23
-            }
-          ]
-        },
-        {
-          id: 'nerima',
-          label: '練馬駅・丸山営業所 方面',
-          shortLabel: '練馬駅',
-          poleNote: '環七外回り（北行）',
-          routes: [
-            {
-              operator: 'kanto',
-              routeCode: '高60',
-              destinationName: '練馬駅',
-              via: '中野北郵便局・豊玉中',
-              poleNumber: '北行',
-              kantoMatch: { route: '高60', dest: ['練馬'] },
-              stopsBefore: ['高円寺駅北口', '高円寺中学', '野方二丁目', '野方駅入口', '野方駅北口'],
-              avgHeadwayMin: 12,
-              demoSeed: 31
-            },
-            {
-              operator: 'kanto',
-              routeCode: '高10',
-              destinationName: '練馬駅',
-              via: '豊玉南住宅経由',
-              poleNumber: '北行',
-              kantoMatch: { route: '高10', dest: ['練馬', '豊玉'] },
-              stopsBefore: ['高円寺駅北口', '高円寺中学', '野方二丁目', '野方駅入口', '野方駅北口'],
-              avgHeadwayMin: 20,
-              demoSeed: 32
-            },
-            {
-              operator: 'kanto',
-              routeCode: '中03',
-              destinationName: '練馬駅',
-              via: '中野駅発・豊玉中経由',
-              poleNumber: '北行',
-              kantoMatch: { route: '中03', dest: ['練馬'] },
-              stopsBefore: ['中野駅', '新井薬師前駅', '沼袋', '野方駅入口', '野方駅北口'],
-              avgHeadwayMin: 16,
-              demoSeed: 33
-            }
-          ]
-        },
-        {
-          id: 'nakano_kita',
-          label: '中野駅 方面（中03・K01）',
-          shortLabel: '中野駅',
-          poleNote: '南行のりば',
-          routes: [
-            {
-              operator: 'kanto',
-              routeCode: '中03',
+              routeCode: 'K01',
               destinationName: '中野駅',
-              via: '野方駅入口・東京警察病院北門',
+              via: '野方駅入口・新井交差点',
               poleNumber: '南行',
-              kantoMatch: { route: '中03', dest: ['中野'] },
-              stopsBefore: ['練馬駅', '豊玉南', '豊玉中', '中野北郵便局', '野方駅北口'],
-              avgHeadwayMin: 16,
+              kantoMatch: { route: 'K01', dest: ['中野'] },
+              stopsBefore: ['八成小学校', '鷺宮四丁目', '野方消防署', '野方駅北口'],
+              avgHeadwayMin: 25,
               demoSeed: 41
             },
             {
               operator: 'kanto',
               routeCode: 'K01',
-              destinationName: '中野駅',
-              via: '野方消防署・新井交差点',
-              poleNumber: '南行',
-              kantoMatch: { route: 'K01', dest: ['中野'] },
-              stopsBefore: ['八成小学校', '井草一丁目', '鷺宮四丁目', '野方消防署', '野方駅北口'],
+              destinationName: '八成小学校',
+              via: '野方消防署・鷺宮四丁目',
+              poleNumber: '北行',
+              kantoMatch: { route: 'K01', dest: ['八成'] },
+              stopsBefore: ['中野駅', '新井交差点', '野方駅入口', '野方駅北口'],
               avgHeadwayMin: 25,
               demoSeed: 42
+            },
+            {
+              operator: 'kanto',
+              routeCode: 'K02',
+              destinationName: '井草一丁目',
+              via: '野方消防署・八成小学校',
+              poleNumber: '北行',
+              kantoMatch: { route: 'K02', dest: ['井草'] },
+              stopsBefore: ['中野駅', '新井交差点', '野方駅入口', '野方駅北口'],
+              avgHeadwayMin: 30,
+              demoSeed: 43
             }
           ]
         }
@@ -303,30 +344,62 @@
     {
       id: 'nogata_minami',
       name: '野方駅（南口）',
-      shortName: '野方駅(南)',
-      area: '東京都中野区（野方駅南側・環七）',
-      tag: '都営・関東バス',
+      shortName: '野方駅',
+      area: '東京都中野区（関東：野方駅 / 都営：野方駅南口）',
+      tag: '関東(野方駅)・都営(南口)',
       type: 'urban',
       toeiPoleIds: [
         'odpt.BusstopPole:Toei.NogataStationMinamiguchi.1202.1',
         'odpt.BusstopPole:Toei.NogataStationMinamiguchi.1202.2'
       ],
-      odptKeywords: ['野方駅南口', '野方駅'],
+      odptKeywords: ['野方駅'],
       lat: 35.7192,
       lng: 139.6531,
       destinations: [
         {
-          id: 'shinjuku_w',
-          label: '新宿駅西口・杉並車庫 方面',
-          shortLabel: '新宿駅西口',
-          poleNote: '1番のりば / 関東バス南口',
+          id: 'nakano_minami',
+          label: '中野駅 方面（関東 中01）',
+          shortLabel: '中野駅',
+          destKeywords: ['中野'],
+          poleNote: '関東バス「野方駅」のりば',
           routes: [
+            {
+              operator: 'kanto',
+              routeCode: '中01',
+              destinationName: '中野駅',
+              via: '平和の森小学校・新井小学校',
+              poleNumber: '関東 野方駅',
+              kantoMatch: { route: '中01', dest: ['中野'] },
+              stopsBefore: ['（始発・野方駅折返場）', '野方駅'],
+              avgHeadwayMin: 8,
+              demoSeed: 52
+            }
+          ]
+        },
+        {
+          id: 'shinjuku_w',
+          label: '新宿駅西口・杉並車庫前 方面',
+          shortLabel: '新宿駅西口',
+          destKeywords: ['新宿', '杉並車庫'],
+          poleNote: '関東「野方駅」宿05 / 都営「野方駅南口」王78',
+          routes: [
+            {
+              operator: 'kanto',
+              routeCode: '宿05',
+              destinationName: '新宿駅西口',
+              via: '中野駅・東中野二丁目・小滝橋',
+              poleNumber: '関東 野方駅',
+              kantoMatch: { route: '宿05', dest: ['新宿'] },
+              stopsBefore: ['（始発・野方駅折返場）', '野方駅'],
+              avgHeadwayMin: 12,
+              demoSeed: 51
+            },
             {
               operator: 'toei',
               routeCode: '王78',
               destinationName: '新宿駅西口',
-              via: '高円寺駅入口・東高円寺駅前',
-              poleNumber: '都営1番',
+              via: '環七「野方駅南口」・高円寺駅入口・東高円寺駅前',
+              poleNumber: '都営南口1番',
               toeiPatterns: [
                 'odpt.BusroutePattern:Toei.Ou78.24101.2',
                 'odpt.BusroutePattern:Toei.Ou78.24102.1'
@@ -338,56 +411,47 @@
               operator: 'toei',
               routeCode: '王78',
               destinationName: '杉並車庫前',
-              via: '高円寺駅入口・新高円寺',
-              poleNumber: '都営1番',
+              via: '環七「野方駅南口」・高円寺駅入口',
+              poleNumber: '都営南口1番',
               toeiPatterns: ['odpt.BusroutePattern:Toei.Ou78.24103.2'],
               toeiPoleId: 'odpt.BusstopPole:Toei.NogataStationMinamiguchi.1202.1',
               targetStopName: '野方駅南口'
-            },
-            {
-              operator: 'kanto',
-              routeCode: '宿05',
-              destinationName: '新宿駅西口',
-              via: '中野駅・東中野二丁目・小滝橋',
-              poleNumber: '関東南口',
-              kantoMatch: { route: '宿05', dest: ['新宿'] },
-              stopsBefore: ['（始発・野方駅折返場待機）', '野方駅'],
-              avgHeadwayMin: 12,
-              demoSeed: 51
             }
           ]
         },
         {
-          id: 'nakano_minami',
-          label: '中野駅 方面（中01）',
-          shortLabel: '中野駅',
-          poleNote: '関東バス 野方駅のりば',
+          id: 'asagaya_shako',
+          label: '阿佐谷営業所 方面（関東 入庫便）',
+          shortLabel: '阿佐谷営業所',
+          destKeywords: ['阿佐谷', '阿佐ヶ谷'],
+          poleNote: '関東バス「野方駅」のりば',
           routes: [
             {
               operator: 'kanto',
-              routeCode: '中01',
-              destinationName: '中野駅',
-              via: '平和の森小学校・新井交差点',
-              poleNumber: '関東南口',
-              kantoMatch: { route: '中01', dest: ['中野'] },
-              stopsBefore: ['（始発・野方駅折返場待機）', '野方駅'],
-              avgHeadwayMin: 8,
-              demoSeed: 52
+              routeCode: '入庫',
+              destinationName: '阿佐谷営業所',
+              via: '大場通り・野方二丁目経由',
+              poleNumber: '関東 野方駅',
+              kantoMatch: { route: '', dest: ['阿佐谷', '阿佐ヶ谷'] },
+              stopsBefore: ['中野駅', '平和の森小学校', '野方駅'],
+              avgHeadwayMin: 20,
+              demoSeed: 53
             }
           ]
         },
         {
           id: 'oji_yamato',
-          label: '王子駅前・大和町 方面',
+          label: '王子駅前・大和町 方面（都営 王78）',
           shortLabel: '王子駅前',
-          poleNote: '都営2番のりば（北行）',
+          destKeywords: ['王子', '大和町'],
+          poleNote: '都営「野方駅南口」2番のりば（環七北行）',
           routes: [
             {
               operator: 'toei',
               routeCode: '王78',
               destinationName: '王子駅前',
               via: '野方駅北口・豊玉中・大和町',
-              poleNumber: '都営2番',
+              poleNumber: '都営南口2番',
               toeiPatterns: [
                 'odpt.BusroutePattern:Toei.Ou78.24101.1',
                 'odpt.BusroutePattern:Toei.Ou78.24103.1'
@@ -400,29 +464,10 @@
               routeCode: '王78',
               destinationName: '大和町',
               via: '野方駅北口・豊玉中',
-              poleNumber: '都営2番',
+              poleNumber: '都営南口2番',
               toeiPatterns: ['odpt.BusroutePattern:Toei.Ou78.24104.1'],
               toeiPoleId: 'odpt.BusstopPole:Toei.NogataStationMinamiguchi.1202.2',
               targetStopName: '野方駅南口'
-            }
-          ]
-        },
-        {
-          id: 'asagaya_shako',
-          label: '阿佐谷営業所 方面',
-          shortLabel: '阿佐谷営業所',
-          poleNote: '関東バス 野方駅のりば',
-          routes: [
-            {
-              operator: 'kanto',
-              routeCode: '中01-1',
-              destinationName: '阿佐谷営業所',
-              via: '大場通り・下井草五丁目',
-              poleNumber: '関東南口',
-              kantoMatch: { route: '中01', dest: ['阿佐谷'] },
-              stopsBefore: ['中野駅', '新井小学校', '平和の森小学校', '野方駅'],
-              avgHeadwayMin: 20,
-              demoSeed: 53
             }
           ]
         }
@@ -444,6 +489,7 @@
           id: 'koenji_kita',
           label: '高円寺駅北口 方面',
           shortLabel: '高円寺駅',
+          destKeywords: ['高円寺'],
           poleNote: '2番のりば（環七南行）',
           routes: [
             {
@@ -470,6 +516,17 @@
             },
             {
               operator: 'kanto',
+              routeCode: '高63',
+              destinationName: '高円寺駅北口',
+              via: '豊玉南住宅発・野方二丁目経由',
+              poleNumber: '2番',
+              kantoMatch: { route: '高63', dest: ['高円寺'] },
+              stopsBefore: ['豊玉南住宅', '豊玉中', '中野北郵便局', '野方駅北口', '野方駅入口'],
+              avgHeadwayMin: 20,
+              demoSeed: 69
+            },
+            {
+              operator: 'kanto',
               routeCode: '高70',
               destinationName: '高円寺駅北口',
               via: '丸山営業所発',
@@ -485,6 +542,7 @@
           id: 'akabane',
           label: '赤羽駅東口 方面（赤31）',
           shortLabel: '赤羽駅東口',
+          destKeywords: ['赤羽'],
           poleNote: '1番のりば（環七北行）',
           routes: [
             {
@@ -512,9 +570,10 @@
           ]
         },
         {
-          id: 'nerima',
-          label: '練馬駅・豊玉南住宅 方面',
-          shortLabel: '練馬駅',
+          id: 'nerima_maruyama',
+          label: '練馬駅・豊玉南住宅・丸山営業所 方面',
+          shortLabel: '練馬・丸山',
+          destKeywords: ['練馬', '豊玉南', '丸山'],
           poleNote: '1番のりば（環七北行）',
           routes: [
             {
@@ -530,55 +589,67 @@
             },
             {
               operator: 'kanto',
-              routeCode: '高10',
-              destinationName: '練馬駅',
-              via: '豊玉南住宅経由',
-              poleNumber: '1番',
-              kantoMatch: { route: '高10', dest: ['練馬', '豊玉'] },
-              stopsBefore: ['高円寺駅北口', '高円寺中学', '野方二丁目', '野方駅入口'],
-              avgHeadwayMin: 20,
-              demoSeed: 67
-            },
-            {
-              operator: 'kanto',
               routeCode: '高63',
               destinationName: '豊玉南住宅',
               via: '野方駅北口・中野北郵便局',
               poleNumber: '1番',
               kantoMatch: { route: '高63', dest: ['豊玉'] },
               stopsBefore: ['高円寺駅北口', '高円寺中学', '野方二丁目', '野方駅入口'],
-              avgHeadwayMin: 22,
+              avgHeadwayMin: 20,
               demoSeed: 68
+            },
+            {
+              operator: 'kanto',
+              routeCode: '高70',
+              destinationName: '丸山営業所',
+              via: '野方駅北口・江古田四丁目',
+              poleNumber: '1番',
+              kantoMatch: { route: '高70', dest: ['丸山'] },
+              stopsBefore: ['高円寺駅北口', '高円寺中学', '野方二丁目', '野方駅入口'],
+              avgHeadwayMin: 22,
+              demoSeed: 67
             }
           ]
         },
         {
-          id: 'nakano_shinjuku',
-          label: '中野駅・新宿駅西口 方面',
-          shortLabel: '中野・新宿',
-          poleNote: '2番のりば（南行）',
+          id: 'nakano_yachinari',
+          label: '中野駅・八成小学校・井草一丁目 方面',
+          shortLabel: '中野・八成小',
+          destKeywords: ['中野', '八成', '井草'],
+          poleNote: 'K01・K02 系統',
           routes: [
             {
               operator: 'kanto',
-              routeCode: '中03',
+              routeCode: 'K01',
               destinationName: '中野駅',
-              via: '東京警察病院北門・中野サンプラザ',
+              via: '新井交差点経由',
               poleNumber: '2番',
-              kantoMatch: { route: '中03', dest: ['中野'] },
-              stopsBefore: ['練馬駅', '豊玉中', '中野北郵便局', '野方駅北口', '野方駅入口'],
-              avgHeadwayMin: 16,
-              demoSeed: 69
+              kantoMatch: { route: 'K01', dest: ['中野'] },
+              stopsBefore: ['八成小学校', '野方消防署', '野方駅北口', '野方駅入口'],
+              avgHeadwayMin: 25,
+              demoSeed: 70
             },
             {
               operator: 'kanto',
-              routeCode: '宿05',
-              destinationName: '新宿駅西口',
-              via: '中野駅・小滝橋',
-              poleNumber: '2番',
-              kantoMatch: { route: '宿05', dest: ['新宿'] },
-              stopsBefore: ['野方駅', '野方駅入口'],
-              avgHeadwayMin: 14,
-              demoSeed: 70
+              routeCode: 'K01',
+              destinationName: '八成小学校',
+              via: '野方駅北口・野方消防署',
+              poleNumber: '1番',
+              kantoMatch: { route: 'K01', dest: ['八成'] },
+              stopsBefore: ['中野駅', '新井交差点', '野方駅入口'],
+              avgHeadwayMin: 25,
+              demoSeed: 71
+            },
+            {
+              operator: 'kanto',
+              routeCode: 'K02',
+              destinationName: '井草一丁目',
+              via: '野方駅北口・八成小学校',
+              poleNumber: '1番',
+              kantoMatch: { route: 'K02', dest: ['井草'] },
+              stopsBefore: ['中野駅', '新井交差点', '野方駅入口'],
+              avgHeadwayMin: 30,
+              demoSeed: 72
             }
           ]
         }
@@ -714,10 +785,10 @@
     }
   ];
 
-  // デフォルトお気に入り（初回訪問時にすぐ使えるサンプル）
+  // デフォルトお気に入り
   var DEFAULT_FAVORITES = [
     { stopId: 'nogata_kita', destId: 'shinjuku_w', label: '野方駅北口 → 新宿駅西口' },
-    { stopId: 'nogata_kita', destId: 'oji_yamato', label: '野方駅北口 → 王子駅前' },
+    { stopId: 'nogata_minami', destId: 'nakano_minami', label: '野方駅 → 中野駅' },
     { stopId: 'nogata_iriguchi', destId: 'koenji_kita', label: '野方駅入口 → 高円寺駅' },
     { stopId: 'tomei_yamato', destId: 'tokyo_shinjuku_up', label: '東名大和 → 東京・新宿' }
   ];
@@ -741,6 +812,40 @@
     { name: '東名御殿場', area: '静岡県御殿場市' },
     { name: '御殿場駅', area: '静岡県御殿場市' },
     { name: '箱根桃源台', area: '神奈川県足柄下郡箱根町' }
+  ];
+
+  // 神奈中バス（神奈川中央交通）主要停留所プリセット（大和市・東名大和周辺＋県内主要ターミナル）
+  var KANACHU_PRESET_STOPS = [
+    { name: '大和駅', kana: 'やまとえき', area: '神奈川県大和市（小田急・相鉄）' },
+    { name: '大和駅西口', kana: 'やまとえきにしぐち', area: '神奈川県大和市' },
+    { name: '鶴間駅', kana: 'つるまえき', area: '神奈川県大和市' },
+    { name: '鶴間駅東口', kana: 'つるまえきひがしぐち', area: '神奈川県大和市（市役所・オークシティ方面）' },
+    { name: '南林間駅', kana: 'みなみりんかんえき', area: '神奈川県大和市' },
+    { name: '中央林間駅', kana: 'ちゅうおうりんかんえき', area: '神奈川県大和市' },
+    { name: '高座渋谷駅', kana: 'こうざしぶやえき', area: '神奈川県大和市' },
+    { name: '桜ヶ丘駅', kana: 'さくらがおかえき', area: '神奈川県大和市' },
+    { name: '相模大塚駅', kana: 'さがみおおつかえき', area: '神奈川県大和市' },
+    { name: '上草柳', kana: 'かみそうやぎ', area: '神奈川県大和市（東名大和バス停最寄り）' },
+    { name: '大和市役所', kana: 'やまとしやくしょ', area: '神奈川県大和市' },
+    { name: 'イオンモール大和', kana: 'いおんもーるやまと', area: '神奈川県大和市' },
+    { name: '本厚木駅', kana: 'ほんあつぎえき', area: '神奈川県厚木市' },
+    { name: '厚木バスセンター', kana: 'あつぎばすせんたー', area: '神奈川県厚木市' },
+    { name: '海老名駅', kana: 'えびなえき', area: '神奈川県海老名市' },
+    { name: '町田バスセンター', kana: 'まちだばすせんたー', area: '東京都町田市' },
+    { name: '相模大野駅北口', kana: 'さがみおおのえききたぐち', area: '神奈川県相模原市南区' },
+    { name: '小田急相模原駅', kana: 'おだきゅうさがみはらえき', area: '神奈川県相模原市南区' },
+    { name: '相模原駅南口', kana: 'さがみはらえきみなみぐち', area: '神奈川県相模原市中央区' },
+    { name: '橋本駅北口', kana: 'はしもとえききたぐち', area: '神奈川県相模原市緑区' },
+    { name: '瀬谷駅', kana: 'せやえき', area: '神奈川県横浜市瀬谷区' },
+    { name: '三ツ境駅', kana: 'みつきょうえき', area: '神奈川県横浜市瀬谷区' },
+    { name: '立場ターミナル', kana: 'たてばたーみなる', area: '神奈川県横浜市泉区' },
+    { name: '戸塚バスセンター', kana: 'とつかばすせんたー', area: '神奈川県横浜市戸塚区' },
+    { name: '藤沢駅北口', kana: 'ふじさわえききたぐち', area: '神奈川県藤沢市' },
+    { name: '湘南台駅西口', kana: 'しょうなんだいえきにしぐち', area: '神奈川県藤沢市' },
+    { name: '辻堂駅北口', kana: 'つじどうえききたぐち', area: '神奈川県藤沢市' },
+    { name: '茅ヶ崎駅', kana: 'ちがさきえき', area: '神奈川県茅ヶ崎市' },
+    { name: '平塚駅北口', kana: 'ひらつかえききたぐち', area: '神奈川県平塚市' },
+    { name: '伊勢原駅北口', kana: 'いせはらえききたぐち', area: '神奈川県伊勢原市' }
   ];
 
   var STORAGE_CUSTOM_STOPS_KEY = 'bus_approach_custom_stops_v1';
@@ -785,6 +890,7 @@
     OPERATORS: OPERATORS,
     STOPS: STOPS,
     ODAKYU_HIGHWAY_STOPS: ODAKYU_HIGHWAY_STOPS,
+    KANACHU_PRESET_STOPS: KANACHU_PRESET_STOPS,
     DEFAULT_FAVORITES: DEFAULT_FAVORITES,
     getAllStops: getAllStops,
     loadCustomStops: loadCustomStops,

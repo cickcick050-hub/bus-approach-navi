@@ -390,9 +390,14 @@
         timetableHtml +
 
         '<div class="card-footer-row">' +
+          '<div style="display:flex;flex-wrap:wrap;gap:10px;">' +
           (item.officialUrl
             ? '<a class="official-link" href="' + escapeHtml(item.officialUrl) + '" target="_blank" rel="noopener noreferrer">公式バスロケ・運行情報を見る ↗</a>'
-            : '<span></span>') +
+            : '') +
+          (item.extraOfficialUrl
+            ? '<a class="official-link" href="' + escapeHtml(item.extraOfficialUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(item.extraOfficialLabel || '時刻表を見る ↗') + '</a>'
+            : '') +
+          '</div>' +
           deleteMyTripHtml +
         '</div>' +
       '</article>';
@@ -558,6 +563,9 @@
     } else if (state.searchOp === 'kanto') {
       el.stopSearchHint.textContent = '関東バスの全停留所（ODPTトークン連携）から検索できます。';
       el.stopSearchInput.placeholder = '例：中野駅、阿佐ヶ谷、吉祥寺、高円寺';
+    } else if (state.searchOp === 'kanachu') {
+      el.stopSearchHint.textContent = '神奈中バス（大和・厚木・町田・藤沢など）の停留所を検索、または任意の停留所名を入力して追加できます。';
+      el.stopSearchInput.placeholder = '例：大和駅、鶴間駅、上草柳、本厚木駅、町田';
     } else {
       el.stopSearchHint.textContent = '小田急ハイウェイバス（箱根線・東名高速）の主要停留所から選べます。';
       el.stopSearchInput.placeholder = '例：東名厚木、東名江田、東名向ヶ丘、御殿場';
@@ -600,6 +608,24 @@
         .catch(function (err) {
           el.stopSearchResults.innerHTML = '<div class="search-empty-box">関東バスGTFSの読込に失敗しました（' + escapeHtml(err.message || 'トークンまたは通信エラー') + '）</div>';
         });
+    } else if (op === 'kanachu') {
+      global.BusApiClient.searchKanachuStops(query)
+        .then(function (res) {
+          if (state.searchOp !== 'kanachu') return;
+          var list = (res && res.results) ? res.results.slice() : [];
+          if (res && res.allowCustomName) {
+            list.push({
+              name: res.allowCustomName,
+              area: '入力した停留所名で神奈中バス停を追加（公式バスロケ連携）',
+              isManualEntry: true
+            });
+          }
+          latestSearchResults = list;
+          renderSearchResults(op, list);
+        })
+        .catch(function (err) {
+          el.stopSearchResults.innerHTML = '<div class="search-empty-box">神奈中バス停留所の検索に失敗しました（' + escapeHtml(err.message || '通信エラー') + '）</div>';
+        });
     } else {
       global.BusApiClient.searchOdakyuStops(query).then(function (list) {
         if (state.searchOp !== 'odakyu') return;
@@ -623,6 +649,8 @@
         subText = (item.kana ? item.kana + ' / ' : '') + '都営バス（' + (item.patternIds ? item.patternIds.length : 0) + '系統パターン）';
       } else if (op === 'kanto') {
         subText = '関東バス（標柱 ' + (item.stopIds ? item.stopIds.length : 1) + ' 箇所）';
+      } else if (op === 'kanachu') {
+        subText = (item.kana ? item.kana + ' / ' : '') + (item.area || '神奈川中央交通（神奈中バス）');
       } else {
         subText = item.area || '小田急ハイウェイバス';
       }
@@ -669,6 +697,18 @@
         isCustom: true,
         kantoStopName: item.name,
         odptKeywords: [item.name],
+        destinations: []
+      };
+    } else if (op === 'kanachu') {
+      stopObj = {
+        id: 'custom_kanachu_' + encodeURIComponent(item.name),
+        name: item.name,
+        shortName: item.name,
+        area: item.area || '神奈川中央交通（神奈中バス）',
+        tag: '神奈中バス',
+        type: 'custom_kanachu',
+        isCustom: true,
+        kanachuStopName: item.name,
         destinations: []
       };
     } else {
