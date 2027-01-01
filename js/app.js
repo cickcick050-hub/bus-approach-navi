@@ -564,7 +564,7 @@
       el.stopSearchHint.textContent = '関東バスの全停留所（ODPTトークン連携）から検索できます。';
       el.stopSearchInput.placeholder = '例：中野駅、阿佐ヶ谷、吉祥寺、高円寺';
     } else if (state.searchOp === 'kanachu') {
-      el.stopSearchHint.textContent = '神奈中バス（大和・厚木・町田・藤沢など）の停留所を検索、または任意の停留所名を入力して追加できます。';
+      el.stopSearchHint.textContent = '神奈中バスロケ（real.kanachu.jp）の全停留所からリアルタイム検索して追加できます。';
       el.stopSearchInput.placeholder = '例：大和駅、鶴間駅、上草柳、本厚木駅、町田';
     } else {
       el.stopSearchHint.textContent = '小田急ハイウェイバス（箱根線・東名高速）の主要停留所から選べます。';
@@ -701,14 +701,15 @@
       };
     } else if (op === 'kanachu') {
       stopObj = {
-        id: 'custom_kanachu_' + encodeURIComponent(item.name),
+        id: 'custom_kanachu_' + encodeURIComponent(item.name) + (item.stopNo ? '_' + item.stopNo : ''),
         name: item.name,
         shortName: item.name,
         area: item.area || '神奈川中央交通（神奈中バス）',
-        tag: '神奈中バス',
+        tag: '神奈中 LIVE',
         type: 'custom_kanachu',
         isCustom: true,
         kanachuStopName: item.name,
+        kanachuStopNo: item.stopNo || '',
         destinations: []
       };
     } else {

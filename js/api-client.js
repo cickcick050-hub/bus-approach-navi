@@ -24,6 +24,8 @@
     kantoGtfs: null,          // GtfsZipLoader.parseGtfsZip の結果
     kantoGtfsToken: '',
     kantoGtfsPromise: null,
+    kanachuStopNoByName: {},  // stopName -> stopNo
+    kanachuDestsByFno: {},    // fNO -> [{ stopNo, name, displayName, city }, ...]
     lastToeiFetch: 0,
     lastToeiBuses: null
   };
@@ -868,7 +870,37 @@
   }
 
   /**
-   * 神奈中バス停留所検索（ODPTトークン設定時はODPT照会も試行し、未公開時はプリセット＋任意名追加をサポート）
+   * 神奈中バスロケ中継プロキシ呼び出し（ローカルサーバー優先 → Cloudflare Worker 自動フォールバック）
+   */
+  function fetchKanachuProxy(subPath) {
+    var customUrl = '';
+    try {
+      customUrl = (localStorage.getItem(STORAGE_ODAKYU_PROXY_KEY) || '').trim().replace(/\/+$/, '');
+    } catch (e) {}
+
+    var workerBase = customUrl || DEFAULT_ODAKYU_PROXY_URL;
+    var workerUrl = workerBase + subPath;
+
+    if (!customUrl && typeof location !== 'undefined' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+      return fetchJson('/api' + subPath, 8000)
+        .then(function (data) {
+          if (data && data.ok) return data;
+          throw new Error('local kanachu proxy unavailable');
+        })
+        .catch(function () {
+          return fetchJson(workerUrl, 9000)
+            .then(function (data) { return (data && data.ok) ? data : null; })
+            .catch(function () { return null; });
+        });
+    }
+
+    return fetchJson(workerUrl, 9000)
+      .then(function (data) { return (data && data.ok) ? data : null; })
+      .catch(function () { return null; });
+  }
+
+  /**
+   * 神奈中バス停留所検索（real.kanachu.jp 中継で全停留所リアルタイム検索 ＋ プリセット補完）
    */
   function searchKanachuStops(query) {
     var qRaw = (query || '').trim();
@@ -882,51 +914,32 @@
             (s.area && s.area.toLowerCase().indexOf(q) !== -1);
         });
 
-    var token = getSavedToken();
-    if (!token || !qRaw) {
+    if (!qRaw) {
       return Promise.resolve({
         source: 'preset',
         results: matchedPresets,
-        allowCustomName: qRaw.length >= 2 && !matchedPresets.some(function (p) { return p.name === qRaw; }) ? qRaw : ''
+        allowCustomName: ''
       });
     }
 
-    // ODPTトークン設定時は odpt:BusstopPole (Kanachu) の照会も試行
-    var url = PRIVATE_API_BASE + '/odpt:BusstopPole?odpt:operator=odpt.Operator:Kanachu&dc:title=' +
-      encodeURIComponent(qRaw) + '&acl:consumerKey=' + encodeURIComponent(token);
-
-    return fetchJson(url, 6000)
-      .then(function (poles) {
-        var odptList = [];
-        var seen = {};
-        if (Array.isArray(poles) && poles.length > 0) {
-          poles.forEach(function (p) {
-            var name = (p['dc:title'] || '').trim();
-            if (!name || seen[name]) return;
-            seen[name] = true;
-            odptList.push({
-              name: name,
-              kana: (p['odpt:kana'] || '').trim(),
-              area: '神奈中バス（ODPT取得）',
-              poleId: p['owl:sameAs'] || '',
-              fromOdpt: true
-            });
+    return fetchKanachuProxy('/kanachu/stops?q=' + encodeURIComponent(qRaw))
+      .then(function (data) {
+        if (data && Array.isArray(data.stops) && data.stops.length > 0) {
+          var liveStops = data.stops.map(function (s) {
+            cache.kanachuStopNoByName[s.name] = s.stopNo;
+            return {
+              name: s.name,
+              stopNo: s.stopNo,
+              area: (s.city ? s.city + ' / ' : '') + '神奈中バスロケ LIVE対応（コード ' + s.stopNo + '）',
+              fromLive: true
+            };
           });
+          return {
+            source: 'live',
+            results: liveStops,
+            allowCustomName: ''
+          };
         }
-        var merged = odptList.slice();
-        matchedPresets.forEach(function (p) {
-          if (!seen[p.name]) {
-            seen[p.name] = true;
-            merged.push(p);
-          }
-        });
-        return {
-          source: odptList.length > 0 ? 'odpt' : 'preset',
-          results: merged,
-          allowCustomName: qRaw.length >= 2 && !seen[qRaw] ? qRaw : ''
-        };
-      })
-      .catch(function () {
         return {
           source: 'preset',
           results: matchedPresets,
@@ -935,12 +948,91 @@
       });
   }
 
+  function resolveKanachuStopNo(stopObj) {
+    if (stopObj.kanachuStopNo && /^\d+$/.test(String(stopObj.kanachuStopNo))) {
+      return Promise.resolve(String(stopObj.kanachuStopNo));
+    }
+    var name = stopObj.kanachuStopName || stopObj.name;
+    if (cache.kanachuStopNoByName[name]) {
+      return Promise.resolve(cache.kanachuStopNoByName[name]);
+    }
+    return fetchKanachuProxy('/kanachu/stops?q=' + encodeURIComponent(name))
+      .then(function (data) {
+        if (!data || !Array.isArray(data.stops) || data.stops.length === 0) return '';
+        var exact = null;
+        for (var i = 0; i < data.stops.length; i++) {
+          if (data.stops[i].name === name) {
+            exact = data.stops[i];
+            break;
+          }
+        }
+        var chosen = exact || data.stops[0];
+        cache.kanachuStopNoByName[name] = chosen.stopNo;
+        return chosen.stopNo;
+      });
+  }
+
+  function ensureKanachuDestinations(fNO) {
+    if (cache.kanachuDestsByFno[fNO]) {
+      return Promise.resolve(cache.kanachuDestsByFno[fNO]);
+    }
+    return fetchKanachuProxy('/kanachu/destinations?fNO=' + encodeURIComponent(fNO))
+      .then(function (data) {
+        if (data && Array.isArray(data.destinations)) {
+          cache.kanachuDestsByFno[fNO] = data.destinations;
+          return data.destinations;
+        }
+        return [];
+      });
+  }
+
+  function estimateKanachuMinutes(rawItem, now) {
+    var status = rawItem.statusText || '';
+    var arrTxt = rawItem.arrivalTimeText || '';
+
+    // 「まもなく」系
+    if (/まもなく|到着しています|停車中/.test(status)) {
+      return { estMinutes: 0, isArriving: true, stopsAway: 0 };
+    }
+    // 「約○分」系
+    var minMatch = status.match(/約?\s*(\d+)\s*分(?:で到着|後|程度)/);
+    if (minMatch) {
+      var mVal = parseInt(minMatch[1], 10);
+      return { estMinutes: mVal, isArriving: mVal <= 4, stopsAway: null };
+    }
+    // 「○つ前」系
+    var stopMatch = status.match(/(\d+)\s*(?:つ|停)前/);
+    var stopsAway = stopMatch ? parseInt(stopMatch[1], 10) : null;
+
+    // 到着予定時刻または発車予定時刻（HH:MM）から現在時刻との差分を計算
+    var nowMins = now.getHours() * 60 + now.getMinutes();
+    var hhmmMatch = arrTxt.match(/(\d{1,2}):(\d{2})/) || status.match(/(\d{1,2}):(\d{2})/);
+    if (hhmmMatch) {
+      var tMins = parseInt(hhmmMatch[1], 10) * 60 + parseInt(hhmmMatch[2], 10);
+      var diff = tMins - nowMins;
+      if (diff < -720) diff += 1440; // 日跨ぎ補正
+      if (diff >= -5 && diff <= 360) {
+        var clamped = Math.max(0, diff);
+        return {
+          estMinutes: clamped,
+          isArriving: clamped <= 4 || (stopsAway !== null && stopsAway <= 1),
+          stopsAway: stopsAway
+        };
+      }
+    }
+
+    return {
+      estMinutes: null,
+      isArriving: stopsAway !== null && stopsAway <= 1,
+      stopsAway: stopsAway
+    };
+  }
+
   /**
-   * 神奈中バス停留所の情報取得（ODPT権限があれば実データ・時刻表を表示、未公開時は公式バスロケ直リンク案内）
+   * 神奈中バス停留所のリアルタイム接近情報取得（real.kanachu.jp 中継LIVE）
    */
   function fetchKanachuStop(stopObj, destId, now) {
     var stopName = stopObj.kanachuStopName || stopObj.name;
-    var token = getSavedToken();
     var opKanachu = global.BusRoutesData.OPERATORS.kanachu;
 
     var buildFallbackResult = function (reasonText) {
@@ -970,92 +1062,139 @@
       };
     };
 
-    if (!token) {
-      return Promise.resolve(
-        buildFallbackResult('神奈中バスは一般公開のリアルタイムAPI（GTFS-RT）が非公開のため、下の「公式バスロケ（real.kanachu.jp）」からリアルタイム接近情報をご確認ください。')
-      );
-    }
+    return resolveKanachuStopNo(stopObj).then(function (fNO) {
+      if (!fNO) {
+        return buildFallbackResult('中継サーバー（Cloudflare Worker）に神奈中ルートが未反映、または該当停留所が見つかりませんでした。Workerを最新コードへ更新するか、下の公式「神奈中バスロケ」をご利用ください。');
+      }
 
-    var keyParam = 'acl:consumerKey=' + encodeURIComponent(token);
-    var poleUrl = PRIVATE_API_BASE + '/odpt:BusstopPole?odpt:operator=odpt.Operator:Kanachu&dc:title=' + encodeURIComponent(stopName) + '&' + keyParam;
-
-    return fetchJson(poleUrl, 7000)
-      .then(function (poles) {
-        if (!Array.isArray(poles) || poles.length === 0) {
-          return buildFallbackResult('ODPT通常APIでは神奈中バスのリアルタイムデータが公開されていないため、下の公式「神奈中バスロケ」から接近状況をご確認ください。');
+      return ensureKanachuDestinations(fNO).then(function (destList) {
+        if (!destList || destList.length === 0) {
+          return buildFallbackResult('「' + stopName + '」から直通する降車バス停を取得できませんでした。公式「神奈中バスロケ」をご確認ください。');
         }
-        var poleIds = poles.map(function (p) { return p['owl:sameAs']; }).filter(Boolean).slice(0, 6);
-        var ttTasks = poleIds.map(function (pid) {
-          var u = PRIVATE_API_BASE + '/odpt:BusstopPoleTimetable?odpt:busstopPole=' + encodeURIComponent(pid) + '&' + keyParam;
-          return fetchJson(u, 7000).catch(function () { return []; });
+
+        var dynamicDestinations = destList.slice(0, 20).map(function (d) {
+          return {
+            id: 'kn_tno_' + d.stopNo,
+            stopNo: d.stopNo,
+            label: d.name + ' 方面',
+            shortLabel: d.name
+          };
         });
 
-        return Promise.all(ttTasks).then(function (ttLists) {
-          var nowMins = now.getHours() * 60 + now.getMinutes();
-          var items = [];
-          var destMap = {};
+        // 選択中の行き先、または「すべて」時は代表的な先頭2目的地を並列取得
+        var targets = [];
+        if (destId && destId !== 'all' && destId.indexOf('kn_tno_') === 0) {
+          var tno = destId.replace('kn_tno_', '');
+          var found = dynamicDestinations.filter(function (d) { return d.stopNo === tno; })[0];
+          targets.push({ stopNo: tno, name: found ? found.shortLabel : '' });
+        } else {
+          targets = dynamicDestinations.slice(0, 2).map(function (d) {
+            return { stopNo: d.stopNo, name: d.shortLabel };
+          });
+        }
 
-          ttLists.forEach(function (arr) {
-            (Array.isArray(arr) ? arr : []).forEach(function (tt) {
-              var objects = tt['odpt:busstopPoleTimetableObject'] || [];
-              var upcoming = [];
-              objects.forEach(function (o) {
-                var mins = parseHHMMToMinutes(o['odpt:departureTime']);
-                if (mins >= nowMins) {
-                  upcoming.push({
-                    time: o['odpt:departureTime'],
-                    diffMin: mins - nowMins,
-                    dest: o['odpt:destinationSign'] || ''
-                  });
-                }
+        var tasks = targets.map(function (t) {
+          return fetchKanachuProxy('/kanachu/approach?fNO=' + encodeURIComponent(fNO) + '&tNO=' + encodeURIComponent(t.stopNo))
+            .then(function (res) { return { target: t, data: res }; });
+        });
+
+        return Promise.all(tasks).then(function (results) {
+          var cards = [];
+          var seenKey = {};
+
+          results.forEach(function (entry) {
+            var data = entry.data;
+            if (!data || !Array.isArray(data.items)) return;
+
+            data.items.slice(0, 4).forEach(function (raw, idx) {
+              var dedup = (raw.routeCode || '') + '|' + (raw.destination || '') + '|' + (raw.busNumber || '') + '|' + (raw.statusText || '');
+              if (seenKey[dedup]) return;
+              seenKey[dedup] = true;
+
+              var eta = estimateKanachuMinutes(raw, now);
+              var locParts = [];
+              if (raw.statusText) locParts.push(raw.statusText);
+              if (raw.arrivalTimeText) locParts.push(raw.arrivalTimeText);
+              if (raw.travelTime) locParts.push('所要 ' + raw.travelTime);
+              if (raw.fareIc || raw.fareCash) {
+                locParts.push('運賃 IC ' + (raw.fareIc || '-') + ' / 現金 ' + (raw.fareCash || '-'));
+              }
+
+              var lane = null;
+              if (Array.isArray(raw.laneStops) && raw.laneStops.length >= 2) {
+                var slice = raw.laneStops.slice(Math.max(0, raw.laneStops.length - 5));
+                var offset = raw.laneStops.length - slice.length;
+                var bStep = raw.busLaneIndex >= 0 ? (raw.busLaneIndex - offset) : -1;
+                lane = {
+                  stops: slice,
+                  busStep: bStep >= 0 ? bStep : -1,
+                  isBetween: bStep >= 0 && bStep < slice.length - 1,
+                  isFurtherBefore: raw.busLaneIndex >= 0 && bStep < 0
+                };
+              }
+
+              var stopsAwayFinal = eta.stopsAway;
+              if (stopsAwayFinal === null && lane && lane.busStep >= 0) {
+                stopsAwayFinal = Math.max(0, lane.stops.length - 1 - lane.busStep);
+              }
+
+              cards.push({
+                operatorId: 'kanachu',
+                routeCode: raw.routeCode || '神奈中',
+                destinationName: raw.destination || entry.target.name || '方面',
+                via: (raw.via ? raw.via + ' 経由' : '') + (entry.target.name ? (raw.via ? ' / ' : '') + entry.target.name + ' 方面' : ''),
+                poleNumber: data.asOf || '',
+                mode: 'live',
+                modeLabel: 'LIVE 神奈中バスロケ',
+                stopsAway: stopsAwayFinal,
+                isArriving: eta.isArriving,
+                estMinutes: eta.estMinutes,
+                busNumber: raw.busNumber || '',
+                isSecondBus: idx > 0,
+                lane: lane,
+                locationText: locParts.join(' / '),
+                officialUrl: data.officialUrl || opKanachu.officialUrl,
+                extraOfficialUrl: opKanachu.timetableUrl,
+                extraOfficialLabel: '時刻表・運賃検索 ↗'
               });
-              if (upcoming.length === 0) return;
-              upcoming.sort(function (a, b) { return a.diffMin - b.diffMin; });
-              var first = upcoming[0];
-              var destName = cleanDestinationName(first.dest || tt['dc:title'] || stopName);
-              var dId = 'kn_' + encodeURIComponent(destName);
-              if (!destMap[dId]) {
-                destMap[dId] = { id: dId, label: destName + ' 方面', shortLabel: destName };
-              }
-              if (destId === 'all' || destId === dId) {
-                items.push({
-                  operatorId: 'kanachu',
-                  routeCode: (tt['dc:title'] || '神奈中').split(/\s+/)[0],
-                  destinationName: destName,
-                  via: 'ODPT 神奈中バス時刻表',
-                  mode: 'timetable',
-                  modeLabel: 'ODPT 時刻表',
-                  noActiveBus: true,
-                  estMinutes: first.diffMin,
-                  locationText: '次の定刻 ' + first.time + ' 発（リアルタイム接近は公式神奈中バスロケで確認）',
-                  timetable: upcoming.slice(0, 4),
-                  calendarLabel: 'ODPT時刻表',
-                  officialUrl: opKanachu.officialUrl
-                });
-              }
             });
           });
 
-          if (items.length === 0) {
-            return buildFallbackResult('ODPT上に「' + stopName + '」の本日運行データが見つかりませんでした。最新の接近・時刻表は下の公式「神奈中バスロケ」をご確認ください。');
+          cards.sort(function (a, b) {
+            var sa = a.estMinutes !== null && a.estMinutes !== undefined ? a.estMinutes : 9999;
+            var sb = b.estMinutes !== null && b.estMinutes !== undefined ? b.estMinutes : 9999;
+            return sa - sb;
+          });
+
+          if (cards.length === 0) {
+            cards.push({
+              operatorId: 'kanachu',
+              routeCode: '神奈中バス',
+              destinationName: stopName,
+              via: '神奈中バスロケ 照会済',
+              mode: 'live',
+              modeLabel: 'LIVE 神奈中バスロケ',
+              noActiveBus: true,
+              locationText: '現在この区間の接近情報はありません（上の「2. 行き先」から別の降車バス停を選ぶと確認できます）',
+              officialUrl: opKanachu.officialUrl,
+              extraOfficialUrl: opKanachu.timetableUrl,
+              extraOfficialLabel: '時刻表・運賃検索 ↗'
+            });
           }
 
-          items.sort(function (a, b) { return (a.estMinutes || 9999) - (b.estMinutes || 9999); });
           return {
             stop: stopObj,
             destId: destId,
             fetchedAt: now,
-            items: items.slice(0, 10),
-            dynamicDestinations: Object.keys(destMap).map(function (k) { return destMap[k]; }),
+            items: cards,
+            dynamicDestinations: dynamicDestinations,
             hasToeiLive: false,
             hasPrivateLive: true,
             usingDemo: false
           };
         });
-      })
-      .catch(function () {
-        return buildFallbackResult('神奈中バスは一般公開のリアルタイムAPI（GTFS-RT）が非公開のため、下の「公式バスロケ（real.kanachu.jp）」からリアルタイム接近情報をご確認ください。');
       });
+    });
   }
 
   function formatUnixHHMM(sec) {
